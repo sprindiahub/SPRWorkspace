@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="UTF-8"><title>Signing in...</title>
+<style>body{font-family:Poppins,system-ui,sans-serif;background:#faf6ef;color:#4d0e38;display:grid;place-items:center;height:100vh;margin:0}</style></head>
+<body><p id="m">Signing you in to SPR Task Manager...</p>
+<script>
+// SPR App Hub hand-off: tell the opener we are ready, receive the session once, store it, go to the app.
+(function () {
+  var done = false;
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (done || ev.source !== window.opener || !d || d.type !== 'spr-hub-signin') return;
+    var token = d.token || d.access_token;
+    if (!token || !d.user) return;
+    done = true;
+    localStorage.setItem('spr_tm_token', token);
+    localStorage.setItem('spr_tm_user', JSON.stringify(d.user));
+    location.replace('/');
+  });
+  if (window.opener) window.opener.postMessage({ type: 'spr-sso-ready' }, '*');
+  setTimeout(function () { if (!done) { document.getElementById('m').textContent = 'Sign-in from the Hub did not arrive. Opening the login page...'; location.replace('/'); } }, 6000);
+})();
+</script></body></html>

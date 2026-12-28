@@ -1,0 +1,120 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import ReactDOM from 'react-dom/client'
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { api, auth, isSA, roleLabel, User } from './api'
+import { Icon } from './icons'
+import { Ava, Err, Toaster } from './ui'
+import Dashboard from './pages/Dashboard'
+import Workspace from './pages/Workspace'
+import Archive from './pages/Archive'
+import Notifications from './pages/Notifications'
+import ChatsPage from './pages/Chat'
+import TeamsPage from './pages/Teams'
+import Admin from './pages/Admin'
+import './styles.css'
+
+let deferredInstall: any = null
+window.addEventListener('beforeinstallprompt', (e: any) => { e.preventDefault(); deferredInstall = e })
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker?.register('/sw.js').catch(() => {})
+const isStandalone = () => window.matchMedia('(display-mode:standalone)').matches || (navigator as any).standalone === true
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
+
+const dark0 = localStorage.getItem('spr_dark') === '1'
+document.documentElement.dataset.theme = dark0 ? 'dark' : 'light'
+
+function Login({ onIn }: { onIn: (u: User) => void }) {
+  const [username, setU] = useState(''), [password, setP] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const go = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr('')
+    try { const r = await api.post<{ token: string; user: User }>('/auth/login', { username, password }); auth.set(r.token, r.user); onIn(r.user) }
+    catch (x: any) { setErr(x.message) } finally { setBusy(false) }
+  }
+  return <div className="login">
+    <div className="login-art"><img className="logo-img big" src="/spr_logo_white.png" alt="SPR" /><h1>SPR Workspace</h1><p>Chat, teams and tasks for the whole organisation, in one secure in-office workspace.</p></div>
+    <form className="login-card" onSubmit={go}>
+      <div><h1 style={{ fontSize: 22 }}>Welcome back</h1><p className="mute">Sign in with your username</p></div>
+      <Err e={err} />
+      <label>Username<input value={username} autoCapitalize="none" autoCorrect="off" onChange={e => setU(e.target.value)} autoComplete="username" /></label>
+      <label>Password<input type="password" value={password} onChange={e => setP(e.target.value)} autoComplete="current-password" /></label>
+      <button className="btn" disabled={busy || !username || !password}>{busy ? 'Signing in…' : 'Sign in'}</button>
+    </form></div>
+}
+
+function TasksBar() {
+  const items: [string, string][] = [['/tasks', 'Overview'], ['/workspace', 'Task board'], ['/archive', 'Archive']]
+  return <div className="chiprow" style={{ padding: '14px 32px 0' }}>{items.map(([to, l]) => <NavLink key={to} to={to} className={({ isActive }) => 'fchip' + (isActive ? ' on' : '')}>{l}</NavLink>)}</div>
+}
+
+function Shell({ user, onOut }: { user: User; onOut: () => void }) {
+  const [more, setMore] = useState(false), [dark, setDark] = useState(dark0), [unread, setUnread] = useState(0), [chatUnread, setChatUnread] = useState(0)
+  const nav = useNavigate(), loc = useLocation()
+  const poll = useCallback(() => {
+    api.get<{ count: number }>('/notifications/unread-count').then(r => setUnread(r.count)).catch(() => {})
+    api.get<{ count: number }>('/chats/unread-count').then(r => setChatUnread(r.count)).catch(() => {})
+  }, [])
+  useEffect(() => { poll(); const t = setInterval(() => { if (!document.hidden) poll() }, 8000); return () => clearInterval(t) }, [poll])
+  useEffect(() => { window.addEventListener('notif-changed', poll); window.addEventListener('chats-changed', poll); return () => { window.removeEventListener('notif-changed', poll); window.removeEventListener('chats-changed', poll) } }, [poll])
+  useEffect(() => { const s = () => { if (!document.hidden) api.post('/me/seen').catch(() => {}) }; s(); const t = setInterval(s, 45000); return () => clearInterval(t) }, [])
+  const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
+  const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
+  const out = () => { auth.clear(); onOut(); nav('/') }
+  const full = /^\/(chat|teams)/.test(loc.pathname)
+  const task = /^\/(tasks|workspace|archive)/.test(loc.pathname)
+  const item = (to: string, label: string, icon: string, badge?: number) =>
+    <NavLink to={to} className={({ isActive }) => (isActive || (to === '/tasks' && task) ? 'active' : '')}><span style={{ position: 'relative', display: 'grid' }}><Icon n={icon as any} size={22} />{!!badge && <em>{badge > 99 ? '99+' : badge}</em>}</span>{label}</NavLink>
+  return <div className="shell">
+    <header className="appbar"><img className="logo-img" src="/spr_logo_white.png" alt="SPR" /><b>SPR Workspace</b></header>
+    <aside className="rail">
+      <img className="logo-img" src="/spr_logo_white.png" alt="SPR" />
+      {item('/notifications', 'Activity', 'activity', unread)}
+      {item('/chat', 'Chat', 'chat', chatUnread)}
+      {item('/teams', 'Teams', 'users')}
+      {item('/tasks', 'Tasks', 'check')}
+      {isSA(user) && item('/admin', 'Admin', 'settings')}
+      <span className="grow" />
+      <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
+      <button className="ri" title="Sign out" onClick={out}><Icon n="logout" size={20} />Sign out</button>
+      <div title={`${user.name} · ${roleLabel(user)}`} style={{ marginTop: 6 }}><Ava p={user} size={40} /></div>
+    </aside>
+    <main className={full ? 'fill' : ''}>
+      {task && <TasksBar />}
+      <Routes>
+        <Route path="/" element={<Navigate to="/chat" replace />} />
+        <Route path="/chat" element={<ChatsPage me={user} />} />
+        <Route path="/chat/:id" element={<ChatsPage me={user} />} />
+        <Route path="/teams" element={<TeamsPage me={user} />} />
+        <Route path="/teams/:id" element={<TeamsPage me={user} />} />
+        <Route path="/tasks" element={<Dashboard />} />
+        <Route path="/workspace" element={<Workspace user={user} />} />
+        <Route path="/workspace/:id" element={<Workspace user={user} />} />
+        <Route path="/archive" element={<Archive user={user} />} />
+        <Route path="/notifications" element={<Notifications />} />
+        <Route path="/admin" element={isSA(user) ? <Admin me={user} /> : <Navigate to="/" />} />
+        <Route path="*" element={<Navigate to="/" />} />
+      </Routes>
+    </main>
+    <nav className="tabbar">
+      <NavLink to="/chat"><span><Icon n="chat" size={22} />{!!chatUnread && <em>{chatUnread > 99 ? '99+' : chatUnread}</em>}</span>Chat</NavLink>
+      <NavLink to="/teams"><span><Icon n="users" size={22} /></span>Teams</NavLink>
+      <NavLink to="/tasks" className={() => (task ? 'active' : '')}><span><Icon n="check" size={22} /></span>Tasks</NavLink>
+      <NavLink to="/notifications"><span><Icon n="activity" size={22} />{!!unread && <em>{unread > 99 ? '99+' : unread}</em>}</span>Activity</NavLink>
+      <button className={more ? 'on' : ''} onClick={() => setMore(true)}><span><Icon n="more" size={22} /></span>More</button>
+    </nav>
+    {more && <div className="sheet-bg" onClick={() => setMore(false)}><div className="sheet" onClick={e => e.stopPropagation()}>
+      <div className="sheet-grab" />
+      <div className="row" style={{ gap: 12, marginBottom: 6 }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
+      {isSA(user) && <button className="sheet-item" onClick={() => { setMore(false); nav('/admin') }}><Icon n="settings" size={18} /> Admin console</button>}
+      {!isStandalone() && <button className="sheet-item" onClick={() => { setMore(false); install() }}><Icon n="install" size={18} /> Add to home screen</button>}
+      <button className="sheet-item" onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={18} /> {dark ? 'Light mode' : 'Dark mode'}</button>
+      <button className="sheet-item danger" onClick={() => { setMore(false); out() }}><Icon n="logout" size={18} /> Sign out</button>
+    </div></div>}
+    <Toaster />
+  </div>
+}
+
+function App() {
+  const [user, setUser] = useState<User | null>(auth.token() ? auth.user() : null)
+  useEffect(() => { if (user) api.get<{ user: User }>('/auth/me').then(r => setUser(r.user)).catch(() => {}) }, [])
+  return <BrowserRouter>{user ? <Shell user={user} onOut={() => setUser(null)} /> : <Login onIn={setUser} />}</BrowserRouter>
+}
+ReactDOM.createRoot(document.getElementById('root')!).render(<App />)
