@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 2.4
+- Live on https://chat.sprindia.com (Caddy on 192.168.1.40: automatic HTTPS, HTTP/3, gzip/zstd, hashed assets cached for a year). Camera, microphone, screen share and recording now work because the page is HTTPS. LAN http://192.168.1.40:8006 still works.
+- Desktop 1.2.1 opens https://chat.sprindia.com by default and falls back to the LAN address if the domain is unreachable.
+
 ## 2.3
 - Chat header like Teams: call icon with a dropdown (Video call, Audio call, Schedule a meeting) and a "View and add participants" button. Audio calls join with the camera off (`/meet/N?audio=1`).
 - Desktop 1.2.0: incoming calls open a Teams-style popup bottom-right with a ringtone that repeats until answered, with Accept / Audio only / Decline. Accept opens the app in the meeting. New messages pop up with an inline Reply box (Enter to send) or click to open the chat. Popups are an own always-on-top window (toast.html), shown even when the app is in the tray.

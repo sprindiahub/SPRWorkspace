@@ -3,7 +3,8 @@ const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, sess
 const fs = require('fs'), path = require('path')
 const { autoUpdater } = require('electron-updater')
 
-const DEFAULT_URL = 'http://192.168.1.40:8006'
+const DEFAULT_URL = 'https://chat.sprindia.com'   // works on the office network and from anywhere; HTTPS enables camera and mic
+const LAN_URL = 'http://192.168.1.40:8006'          // fallback if the domain cannot be reached
 const cfgFile = () => path.join(app.getPath('userData'), 'config.json')
 const readCfg = () => { try { return JSON.parse(fs.readFileSync(cfgFile(), 'utf8')) } catch { return {} } }
 const writeCfg = c => fs.writeFileSync(cfgFile(), JSON.stringify(c, null, 2))
@@ -23,7 +24,9 @@ function create() {
   })
   win.loadURL(serverUrl())
   win.webContents.setWindowOpenHandler(({ url }) => { require('electron').shell.openExternal(url); return { action: 'deny' } })
-  win.webContents.on('did-fail-load', () => {
+  win.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
+    if (isMain === false || code === -3) return
+    if (!process.env.SPR_URL && !readCfg().url && url.startsWith(DEFAULT_URL)) { win.loadURL(LAN_URL); return }
     win.loadURL('data:text/html,' + encodeURIComponent(`<body style="font-family:Segoe UI;background:#5b1a3a;color:#fff;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>Cannot reach SPR Workspace</h2><p>${serverUrl()}</p><p>Check your network or VPN, then retry.</p><button onclick="location.href='${serverUrl()}'" style="padding:10px 22px;border-radius:8px;border:0;background:#c9a227;font-size:15px">Retry</button></div></body>`))
   })
   // Camera, microphone and screen sharing for meetings
