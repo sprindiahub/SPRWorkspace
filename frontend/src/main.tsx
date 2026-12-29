@@ -62,8 +62,18 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   useEffect(() => { const s = () => { if (!document.hidden) api.post('/me/seen').catch(() => {}) }; s(); const t = setInterval(s, 45000); return () => clearInterval(t) }, [])
   const [hasDesk, setHasDesk] = React.useState(false)
   useEffect(() => { if (!(window as any).sprDesktop) api.get('/app-info').then((r: any) => setHasDesk(!!r.desktop)).catch(() => {}) }, [])
-  const prevTotal = React.useRef(0)
-  useEffect(() => { const d = (window as any).sprDesktop, t = unread + chatUnread; if (d) { d.badge(t); if (t > prevTotal.current && document.hidden) d.notify('SPR Workspace', `${t} unread`) } prevTotal.current = t }, [unread, chatUnread])
+  useEffect(() => { const d = (window as any).sprDesktop; if (d) d.badge(unread + chatUnread) }, [unread, chatUnread])
+  // Desktop app: native popups for new messages and notifications, even while minimised to the tray
+  useEffect(() => {
+    const d = (window as any).sprDesktop; if (!d) return
+    d.onOpen?.((p: string) => nav(p))
+    let msg = -1, note = -1, call = -1, live = true
+    const tick = () => api.get<{ msg: number; note: number; call: number; calls: { id: number; who: string; title: string; path: string }[]; items: { title: string; body: string; path: string }[] }>(`/notify/feed?msg=${msg}&note=${note}&call=${call}`).then(r => {
+      if (!live) return
+      r.items.forEach(i => d.notify(i.title, i.body, i.path)); r.calls.forEach(c => d.ring(c.id, c.who, c.title, c.path)); msg = r.msg; note = r.note; call = r.call
+    }).catch(() => {})
+    tick(); const t = setInterval(tick, 3000); return () => { live = false; clearInterval(t) }
+  }, [])
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
   const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
   const out = () => { auth.clear(); onOut(); nav('/') }

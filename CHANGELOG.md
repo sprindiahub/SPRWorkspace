@@ -1,6 +1,7 @@
 ﻿# Changelog
 
 ## 2.1
+- Desktop 1.1.0: auto-update from the server (/updates, electron-updater), native popups for new messages and notifications, Teams-style incoming-call toast with Join/Decline. Backend: /api/notify/feed, /updates/{file}. To release an update: bump desktop/package.json version, `npm run dist`, upload dist/latest.yml + installer + blockmap to backend/data/updates.
 - My profile: click your avatar (rail) or More > My profile to change your photo, name, job title and phone. Photos show everywhere (chat, teams, calendar, meetings). Backend: backend/userprofile.py, users.phone and users.photo.
 - Desktop installer download: Desktop button in the rail (when the installer is on the server at backend/data/downloads/SPR-Workspace-Setup.exe, route /downloads/desktop). index.html is now served with no-cache so new releases appear without a hard refresh.
 - Meetings: calendar (month grid, agenda, upcoming), scheduling with attendees, recurrence, linked chat, accept/decline, .ics export, 10-minute reminders, e-mail invites when SMTP is set.

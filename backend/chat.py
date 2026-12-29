@@ -6,6 +6,7 @@ Rules (enforced here on the server, never only in the screen):
 - A person removed from a team or chat stops getting new messages and cannot post, but can still read the
   history up to the moment they were removed (chat_members.read_upto).
 """
+from datetime import datetime, timedelta
 import re
 import secrets
 from typing import List, Optional
@@ -405,6 +406,35 @@ def chat_list(u: dict = Depends(m.signed_in)):
         out.append(item)
     out.sort(key=lambda i: str(i["last"]["at"]) if i["last"] else "", reverse=True)
     return {"chats": m.clean_deep(out)}
+
+
+@router.get("/api/notify/feed")
+def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends(m.signed_in)):
+    """Desktop popups: new messages/notifications since the given ids. First call (-1) only returns the current ids."""
+    mx = q1("""SELECT COALESCE(MAX(g.id),0) AS n FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u
+               WHERE cm.removed=0""", u=u["id"])["n"]
+    nx = q1("SELECT COALESCE(MAX(id),0) AS n FROM notifications WHERE user_id=:u", u=u["id"])["n"]
+    items, calls = [], []
+    cx = q1("SELECT COALESCE(MAX(id),0) AS n FROM meetings")["n"]
+    if call >= 0:   # someone just started a meeting with this person in it: ring
+        for r in q("""SELECT mt.id,mt.title,us.name AS who FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
+                      JOIN users us ON us.id=mt.organizer_id
+                      WHERE mt.id>:a AND mt.cancelled=0 AND mt.organizer_id<>:u AND mt.start_at>=:t AND mt.start_at<=:n
+                      ORDER BY mt.id LIMIT 3""", u=u["id"], a=call, t=datetime.utcnow() - timedelta(seconds=90), n=datetime.utcnow() + timedelta(seconds=5)):
+            calls.append({"id": r["id"], "title": r["title"], "who": r["who"], "path": f'/meet/{r["id"]}'})
+    if msg >= 0:
+        for r in q("""SELECT g.id,g.chat_id,g.body,g.file_name,us.name AS sender,c.kind,c.name AS cname
+                      FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u AND cm.removed=0
+                      JOIN chats c ON c.id=g.chat_id JOIN users us ON us.id=g.user_id
+                      WHERE g.id>:a AND g.user_id<>:u AND g.deleted=0 ORDER BY g.id LIMIT 5""", u=u["id"], a=msg):
+            body = (r["body"] or "").strip() or ("Sent a file: " + (r["file_name"] or "attachment"))
+            title = r["sender"] if r["kind"] == "direct" else f'{r["sender"]} in {r["cname"] or "chat"}'
+            items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}'})
+    if note >= 0:
+        for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' ORDER BY id LIMIT 5", u=u["id"], a=note):
+            path = f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/activity')
+            items.append({"title": "SPR Workspace", "body": (r["message"] or "")[:160], "path": path})
+    return {"msg": mx, "note": nx, "call": cx, "items": items, "calls": calls}
 
 
 @router.get("/api/chats/unread-count")

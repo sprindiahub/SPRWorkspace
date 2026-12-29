@@ -576,6 +576,18 @@ def desktop_download():
     return FileResponse(f, filename="SPR-Workspace-Setup.exe")
 
 
+UPDATES = db.BASE / "data" / "updates"
+
+
+@app.get("/updates/{name}")
+def desktop_update(name: str):
+    """Auto-update feed for the desktop app (latest.yml, installer, blockmap)."""
+    f = (UPDATES / name).resolve()
+    if UPDATES.resolve() not in f.parents or not f.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(f, headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/api/app-info")
 def app_info():
     return {"desktop": (DOWNLOADS / "SPR-Workspace-Setup.exe").is_file()}

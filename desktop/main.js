@@ -1,6 +1,7 @@
 // SPR Workspace desktop shell: tray icon, close-to-tray, unread badge, start with Windows.
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, session } = require('electron')
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, session, dialog } = require('electron')
 const fs = require('fs'), path = require('path')
+const { autoUpdater } = require('electron-updater')
 
 const DEFAULT_URL = 'http://192.168.1.40:8006'
 const cfgFile = () => path.join(app.getPath('userData'), 'config.json')
@@ -36,14 +37,39 @@ function menu() {
     { label: 'Open SPR Workspace', click: show },
     { type: 'separator' },
     { label: 'Start with Windows', type: 'checkbox', checked: login, click: i => app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }) },
+    { label: `Check for updates (v${app.getVersion()})`, click: () => checkUpdate(true) },
     { label: 'Server address...', click: () => { show(); win.loadURL(serverUrl()) } },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit() } }
   ])
 }
 
+// Auto-update: the app fetches new versions from the SPR Workspace server itself (no manual reinstall).
+let manual = false
+function checkUpdate(byUser) {
+  manual = !!byUser
+  if (!app.isPackaged) { if (byUser) dialog.showMessageBox({ message: 'Updates work in the installed app only.' }); return }
+  autoUpdater.setFeedURL({ provider: 'generic', url: serverUrl().replace(/\/$/, '') + '/updates' })
+  autoUpdater.checkForUpdates().catch(() => { if (byUser) dialog.showMessageBox({ message: 'Could not reach the update server.' }) })
+}
+autoUpdater.autoDownload = true
+autoUpdater.autoInstallOnAppQuit = true
+autoUpdater.on('update-not-available', () => { if (manual) dialog.showMessageBox({ message: `You have the latest version (v${app.getVersion()}).` }) })
+autoUpdater.on('update-downloaded', info => {
+  new Notification({ title: 'SPR Workspace update ready', body: `Version ${info.version} is downloaded. Click to restart and update.` })
+    .on('click', () => { show(); ask(info) }).show()
+  ask(info)
+})
+let asked = false
+function ask(info) {
+  if (asked) return; asked = true
+  dialog.showMessageBox(win, { type: 'info', buttons: ['Restart now', 'Later'], defaultId: 0, message: `SPR Workspace ${info.version} is ready`, detail: 'Restart to finish updating. It will also install automatically the next time you quit.' })
+    .then(r => { asked = false; if (r.response === 0) { quitting = true; autoUpdater.quitAndInstall() } })
+}
+
 app.whenReady().then(() => {
   create()
+  setTimeout(() => checkUpdate(false), 10000); setInterval(() => checkUpdate(false), 30 * 60 * 1000)
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 16, height: 16 }))
   tray.setToolTip('SPR Workspace'); tray.setContextMenu(menu()); tray.on('click', show)
   if (process.argv.includes('--hidden')) win.hide()
@@ -51,5 +77,22 @@ app.whenReady().then(() => {
 })
 
 ipcMain.on('badge', (_e, n) => { tray && tray.setToolTip(n > 0 ? `SPR Workspace (${n} unread)` : 'SPR Workspace'); if (win) win.setOverlayIcon && n === 0 && win.setOverlayIcon(null, '') })
-ipcMain.on('notify', (_e, title, body) => { const n = new Notification({ title: String(title).slice(0, 80), body: String(body).slice(0, 200) }); n.on('click', show); n.show() })
+ipcMain.on('notify', (_e, title, body, route) => {
+  const n = new Notification({ title: String(title).slice(0, 80), body: String(body).slice(0, 200), icon: path.join(__dirname, 'tray.png') })
+  n.on('click', () => { show(); if (route && win) win.webContents.send('open', String(route)) })
+  n.show()
+})
+// Incoming call: Teams-style toast with Join / Decline that stays until answered
+const rings = new Map()
+ipcMain.on('ring', (_e, id, who, title, route) => {
+  if (rings.has(id)) return
+  const n = new Notification({
+    title: `${String(who).slice(0, 60)} is calling`, body: String(title).slice(0, 120), icon: path.join(__dirname, 'tray.png'), timeoutType: 'never', urgency: 'critical',
+    actions: [{ type: 'button', text: 'Join' }, { type: 'button', text: 'Decline' }], closeButtonText: 'Decline'
+  })
+  const join = () => { show(); if (win) win.webContents.send('open', String(route)) }
+  n.on('click', join); n.on('action', (_ev, i) => { if (i === 0) join() }); n.on('close', () => rings.delete(id))
+  rings.set(id, n); n.show(); setTimeout(() => { try { n.close() } catch {} rings.delete(id) }, 45000)
+  if (win && !win.isVisible()) win.showInactive(), win.flashFrame(true)
+})
 app.on('before-quit', () => { quitting = true })
