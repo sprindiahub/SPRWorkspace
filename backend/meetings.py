@@ -375,6 +375,13 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
     if b.chat_id:
         import chat
         chat.event(b.chat_id, u, "call", "Audio call started" if b.audio else "Call started", ref=mid)
+    try:
+        import push
+        push.send(list(ids), {"type": "call", "id": mid, "who": u["name"], "audio": bool(b.audio), "title": f'{u["name"]} is calling',
+                              "body": ("Audio call" if b.audio else "Video call") + f" - {title}",
+                              "url": f"/meet/{mid}" + ("?audio=1" if b.audio else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
+    except Exception:
+        pass
     return {"meeting": _shape(_meeting(mid), u)}
 
 
@@ -454,10 +461,13 @@ def _me_in(mid: int, u: dict) -> dict:
 
 
 def _ice() -> list:
+    """STUN is what lets two people on different networks find each other; add a TURN relay through ICE_SERVERS."""
+    base = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
     try:
-        return json.loads(os.getenv("ICE_SERVERS", "[]"))
+        extra = json.loads(os.getenv("ICE_SERVERS", "[]"))
     except Exception:
-        return []
+        extra = []
+    return base + extra
 
 
 @router.post("/api/meetings/{mid}/join")

@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## 2.5 - Calls that connect, and a ring on every device
+- **Calls across networks:** the call room had no STUN servers, so video and audio only worked between two people on the same LAN. Public STUN servers are now the default (a TURN relay can be added with `ICE_SERVERS` in the server `.env`). Each tile shows Connecting / Reconnecting while a link is being made.
+- **Web Push (phones, browsers, installed PWA):** incoming calls and new messages now arrive as system notifications even when the app is closed. Calls stay on screen with Accept / Decline and a long vibration; messages have an inline Reply on Android. New `backend/push.py`, `push_subs` table, VAPID key kept in `backend/data/`.
+- **Ringing inside the web / phone app:** an incoming-call banner with a looping ringtone, vibration and Accept / Audio only / Decline; a soft ding for new messages.
+- "Turn on call and message alerts" prompt after sign-in; accepting a call opens the room and joins straight away.
+
 ## 2.4
 - Live on https://chat.sprindia.com (Caddy on 192.168.1.40: automatic HTTPS, HTTP/3, gzip/zstd, hashed assets cached for a year). Camera, microphone, screen share and recording now work because the page is HTTPS. LAN http://192.168.1.40:8006 still works.
 - Desktop 1.2.1 opens https://chat.sprindia.com by default and falls back to the LAN address if the domain is unreachable.

@@ -146,6 +146,9 @@ export default function MeetingRoom({ me }: { me: User }) {
     alive.current = true; joinedAt.current = Date.now(); setPhase('in'); startLoop()
   }
 
+  const autoJoin = useRef(new URLSearchParams(location.search).get('join') === '1')
+  useEffect(() => { if (autoJoin.current && phase === 'lobby' && media !== 'idle' && meeting) { autoJoin.current = false; join() } }, [media, meeting, phase])
+
   const leave = async () => {
     alive.current = false; clearTimeout(loopRef.current)
     if (recRef.current) { setSaving(true); await recRef.current.stop().catch(() => {}); setSaving(false) }
@@ -231,13 +234,13 @@ export default function MeetingRoom({ me }: { me: User }) {
   const toggleRec = async () => { if (recording) { setSaving(true); await recRef.current?.stop(); setSaving(false) } else startRec() }
 
   // ---------- render
-  const tiles: { key: string; name: string; color: string; stream: MediaStream | null; local?: boolean; cam: boolean }[] = []
+  const tiles: { key: string; name: string; color: string; stream: MediaStream | null; local?: boolean; cam: boolean; st?: string }[] = []
   const lv = !!localView?.getVideoTracks().length && (camOn || sharing)
   tiles.push({ key: 'me', name: 'You', color: (me as any).pastel_color, stream: localView, local: true, cam: lv })
   for (const p of parts) {
     if (p.id === me.id) continue
     const pr = peers.current.get(`${p.id}:${p.sid}`), vt = pr?.stream.getVideoTracks()[0]
-    tiles.push({ key: `${p.id}:${p.sid}`, name: p.name, color: p.pastel_color, stream: pr?.stream || null, cam: !!vt && !vt.muted && vt.readyState === 'live' })
+    tiles.push({ key: `${p.id}:${p.sid}`, name: p.name, color: p.pastel_color, stream: pr?.stream || null, cam: !!vt && !vt.muted && vt.readyState === 'live', st: pr ? pr.pc.connectionState : 'new' })
   }
   const closeSide = () => setSide('')
   const openSide = (s: 'chat' | 'people') => { setSide(side === s ? '' : s); if (s === 'chat') setUnread(0) }
@@ -266,6 +269,7 @@ export default function MeetingRoom({ me }: { me: User }) {
       <div className={'room-stage g' + Math.min(n, 6)} data-n={n}>
         {tiles.map(t => <div key={t.key} className="tile">
           {t.cam && t.stream ? <Video stream={t.stream} muted={t.local} mirror={t.local && !sharing} fit={t.local && sharing} /> : <>{t.stream && !t.local && <Video stream={t.stream} />}<div className="noprev"><Ava p={{ name: t.local ? me.name : t.name, pastel_color: t.color }} size={n > 2 ? 64 : 96} /></div></>}
+          {!t.local && t.st !== 'connected' && <span className="tstate">{t.st === 'failed' || t.st === 'disconnected' ? 'Reconnecting…' : 'Connecting…'}</span>}
           <span className="tname">{t.name}{t.local && !micOn ? ' · muted' : ''}</span></div>)}
         {n === 1 && <div className="alone">You are the only one here. Share the link or invite people from the calendar.</div>}
       </div>

@@ -14,6 +14,8 @@ import TeamsPage from './pages/Teams'
 import Admin from './pages/Admin'
 import CalendarPage from './pages/Calendar'
 import MeetingRoom from './pages/MeetingRoom'
+import IncomingCall from './IncomingCall'
+import { enablePush } from './push'
 import './styles.css'
 
 let deferredInstall: any = null
@@ -75,6 +77,9 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
     }).catch(() => {})
     tick(); const t = setInterval(tick, 3000); return () => { live = false; clearInterval(t) }
   }, [])
+  const [pushState, setPushState] = useState<string>('')
+  useEffect(() => { if (!(window as any).sprDesktop) enablePush(false).then(setPushState) }, [])
+  const turnOn = async () => setPushState(await enablePush(true))
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
   const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
   const out = () => { auth.clear(); onOut(); nav('/') }
@@ -99,6 +104,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       <button className="ri" title="My profile" onClick={() => setProf(true)} style={{ marginTop: 6 }}><Ava p={user} size={40} /></button>
     </aside>
     {prof && <Profile user={user} onUser={onUser} onClose={() => setProf(false)} />}
+    {pushState === 'off' && <div className="pushbar"><Icon n="bell" size={18} /><span>Get a ring for calls and an alert for messages, even when the app is closed.</span><button className="btn sm" onClick={turnOn}>Turn on</button><button className="icon-btn" aria-label="Dismiss" onClick={() => setPushState('dismissed')}><Icon n="x" size={16} /></button></div>}
     <main className={full ? 'fill' : ''}>
       {task && <TasksBar />}
       <Routes>
@@ -133,9 +139,11 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       <button className="sheet-item" onClick={() => { setMore(false); nav('/teams') }}><Icon n="users" size={18} /> Teams</button>
       {isSA(user) && <button className="sheet-item" onClick={() => { setMore(false); nav('/admin') }}><Icon n="settings" size={18} /> Admin console</button>}
       {!isStandalone() && <button className="sheet-item" onClick={() => { setMore(false); install() }}><Icon n="install" size={18} /> Add to home screen</button>}
+      {pushState && pushState !== 'on' && pushState !== 'unsupported' && <button className="sheet-item" onClick={() => { setMore(false); turnOn() }}><Icon n="bell" size={18} /> Turn on call and message alerts</button>}
       <button className="sheet-item" onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={18} /> {dark ? 'Light mode' : 'Dark mode'}</button>
       <button className="sheet-item danger" onClick={() => { setMore(false); out() }}><Icon n="logout" size={18} /> Sign out</button>
     </div></div>}
+    <IncomingCall />
     <Toaster />
   </div>
 }

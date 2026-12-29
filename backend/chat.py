@@ -539,6 +539,15 @@ def _post(c, u, body, reply_to=None, file=None, kind=None, ref=None) -> dict:
                  file_name=f.get("name"), file_key=f.get("key"), file_size=f.get("size"), file_type=f.get("type"), kind=kind, ref=ref)
     x("UPDATE chat_members SET last_read_id=:m WHERE chat_id=:c AND user_id=:u", m=mid, c=c["id"], u=u["id"])
     _mentions(c, body or "", u)
+    if not kind:
+        try:
+            import push
+            to = [r["user_id"] for r in q("SELECT user_id FROM chat_members WHERE chat_id=:c AND removed=0 AND user_id<>:u", c=c["id"], u=u["id"])]
+            nm = u["name"] if c["kind"] == "direct" else f'{u["name"]} in {c["name"] or "chat"}'
+            push.send(to, {"type": "msg", "title": nm, "body": (body or ("Sent a file: " + (f.get("name") or "attachment")))[:160],
+                           "chat_id": c["id"], "url": f'/chat/{c["id"]}', "tag": f'chat-{c["id"]}'}, ttl=3600)
+        except Exception:
+            pass
     return _shape(q(MSG_SQL + " WHERE g.id=:i", i=mid))[0]
 
 

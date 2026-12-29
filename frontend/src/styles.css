@@ -532,3 +532,14 @@ body.in-room .tabbar,body.in-room .appbar,body.in-room .rail{display:none!import
 
 .meetnow{align-items:center;border-radius:8px}.meetnow .callb{width:34px;height:34px}.meetnow .calld{width:22px;height:34px;padding:0;margin-left:-6px}
 .pcount.on,.meetnow .icon-btn:hover{background:var(--hover)}
+
+.tstate{position:absolute;top:8px;left:8px;background:rgba(0,0,0,.65);padding:3px 10px;border-radius:6px;font-size:12px;z-index:2;animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.5}}
+.incall{position:fixed;z-index:400;top:16px;left:50%;transform:translateX(-50%);width:min(440px,calc(100vw - 20px));display:flex;align-items:center;gap:14px;padding:14px 16px;background:#292929;color:#fff;border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.5);border:1px solid #3d3d3d;animation:inc .25s ease-out}
+@keyframes inc{from{transform:translate(-50%,-20px);opacity:0}}
+.incall-ava{border-radius:50%;box-shadow:0 0 0 0 rgba(34,170,34,.7);animation:ring 1.3s infinite}
+@keyframes ring{70%{box-shadow:0 0 0 14px rgba(34,170,34,0)}100%{box-shadow:0 0 0 0 rgba(34,170,34,0)}}
+.incall-txt{flex:1;display:flex;flex-direction:column;min-width:0}.incall-txt b{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.incall-txt small{opacity:.7}
+.incall-btns{display:flex;gap:10px}.ic-btn{width:46px;height:46px;border-radius:50%;border:0;display:grid;place-items:center;color:#fff;cursor:pointer}
+.ic-btn.acc{background:#16a34a}.ic-btn.dec{background:#dc2f4a}.ic-btn.dec svg{transform:rotate(135deg)}.ic-btn.aud{background:#4a4a4a}
+.pushbar{position:fixed;top:0;left:0;right:0;z-index:350;box-shadow:0 2px 12px rgba(0,0,0,.3);display:flex;align-items:center;gap:10px;padding:8px 16px;background:var(--hover);font-size:13.5px}.pushbar span{flex:1}

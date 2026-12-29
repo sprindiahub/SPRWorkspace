@@ -561,6 +561,8 @@ import meetings  # noqa: E402  (calendar, meetings, recordings, people search)
 import userprofile as profile_api  # noqa: E402  (own profile and photo)
 app.include_router(meetings.router)
 app.include_router(profile_api.router)
+import push  # noqa: E402  (Web Push for phones and browsers)
+app.include_router(push.router)
 
 
 # ---------------------------------------------------------------- front end (built React app)

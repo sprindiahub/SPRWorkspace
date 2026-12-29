@@ -194,6 +194,16 @@ meeting_presence = Table("meeting_presence", meta,
                          Column("last_seen", DateTime, nullable=False),
                          UniqueConstraint("meeting_id", "user_id", name="uq_presence"))
 
+push_subs = Table("push_subs", meta,
+                  Column("id", Integer, primary_key=True, autoincrement=True),
+                  Column("user_id", Integer, nullable=False),
+                  Column("endpoint", Text, nullable=False),
+                  Column("endpoint_hash", String(64), nullable=False, unique=True),
+                  Column("p256dh", String(200), nullable=False),
+                  Column("auth", String(100), nullable=False),
+                  Column("created_at", DateTime, default=datetime.utcnow),
+                  Index("ix_push_user", "user_id"))
+
 meeting_signals = Table("meeting_signals", meta,
                         Column("id", Integer, primary_key=True, autoincrement=True),
                         Column("meeting_id", Integer, nullable=False),
