@@ -57,6 +57,8 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
   useEffect(() => { poll(); const t = setInterval(() => { if (!document.hidden) poll() }, 8000); return () => clearInterval(t) }, [poll])
   useEffect(() => { window.addEventListener('notif-changed', poll); window.addEventListener('chats-changed', poll); return () => { window.removeEventListener('notif-changed', poll); window.removeEventListener('chats-changed', poll) } }, [poll])
   useEffect(() => { const s = () => { if (!document.hidden) api.post('/me/seen').catch(() => {}) }; s(); const t = setInterval(s, 45000); return () => clearInterval(t) }, [])
+  const [hasDesk, setHasDesk] = React.useState(false)
+  useEffect(() => { if (!(window as any).sprDesktop) api.get('/app-info').then((r: any) => setHasDesk(!!r.desktop)).catch(() => {}) }, [])
   const prevTotal = React.useRef(0)
   useEffect(() => { const d = (window as any).sprDesktop, t = unread + chatUnread; if (d) { d.badge(t); if (t > prevTotal.current && document.hidden) d.notify('SPR Workspace', `${t} unread`) } prevTotal.current = t }, [unread, chatUnread])
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
@@ -77,6 +79,7 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
       {item('/tasks', 'Tasks', 'check')}
       {isSA(user) && item('/admin', 'Admin', 'settings')}
       <span className="grow" />
+      {hasDesk && <a className="ri" title="Download the Windows desktop app" href="/downloads/desktop" download><Icon n="install" size={20} />Desktop</a>}
       <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
       <button className="ri" title="Sign out" onClick={out}><Icon n="logout" size={20} />Sign out</button>
       <div title={`${user.name} · ${roleLabel(user)}`} style={{ marginTop: 6 }}><Ava p={user} size={40} /></div>

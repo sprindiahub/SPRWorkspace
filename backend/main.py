@@ -562,6 +562,22 @@ app.include_router(meetings.router)
 
 # ---------------------------------------------------------------- front end (built React app)
 DIST = db.BASE.parent / "frontend" / "dist"
+DOWNLOADS = db.BASE / "data" / "downloads"
+
+
+@app.get("/downloads/desktop", include_in_schema=False)
+def desktop_download():
+    f = DOWNLOADS / "SPR-Workspace-Setup.exe"
+    if not f.is_file():
+        raise HTTPException(404, "The desktop installer is not available yet")
+    return FileResponse(f, filename="SPR-Workspace-Setup.exe")
+
+
+@app.get("/api/app-info")
+def app_info():
+    return {"desktop": (DOWNLOADS / "SPR-Workspace-Setup.exe").is_file()}
+
+
 if DIST.exists():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
@@ -572,4 +588,4 @@ if DIST.exists():
         f = (DIST / path).resolve()
         if path and f.is_file() and DIST.resolve() in f.parents:
             return FileResponse(f)
-        return FileResponse(DIST / "index.html")
+        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})
