@@ -52,20 +52,23 @@ function checkUpdate(byUser) {
   autoUpdater.setFeedURL({ provider: 'generic', url: serverUrl().replace(/\/$/, '') + '/updates' })
   autoUpdater.checkForUpdates().catch(() => { if (byUser) dialog.showMessageBox({ message: 'Could not reach the update server.' }) })
 }
-autoUpdater.autoDownload = true
+autoUpdater.autoDownload = false
 autoUpdater.autoInstallOnAppQuit = true
+let prompting = false, downloading = false
 autoUpdater.on('update-not-available', () => { if (manual) dialog.showMessageBox({ message: `You have the latest version (v${app.getVersion()}).` }) })
-autoUpdater.on('update-downloaded', info => {
-  new Notification({ title: 'SPR Workspace update ready', body: `Version ${info.version} is downloaded. Click to restart and update.` })
-    .on('click', () => { show(); ask(info) }).show()
-  ask(info)
+// 1. New version found: pop up inside the app and let the user choose.
+autoUpdater.on('update-available', info => {
+  if (prompting || downloading) return; prompting = true
+  show()
+  new Notification({ title: 'SPR Workspace update available', body: `Version ${info.version} is ready to install.` }).on('click', show).show()
+  dialog.showMessageBox(win, { type: 'info', buttons: ['Update now', 'Later'], defaultId: 0, cancelId: 1, title: 'Update available',
+    message: `SPR Workspace ${info.version} is available`, detail: `You have v${app.getVersion()}. Click "Update now" to download and install it. The app restarts by itself when done.` })
+    .then(r => { prompting = false; if (r.response === 0) { downloading = true; if (win) win.setProgressBar(2); autoUpdater.downloadUpdate().catch(() => { downloading = false; if (win) win.setProgressBar(-1); dialog.showMessageBox({ message: 'Update download failed. Try again from the tray menu.' }) }) } })
 })
-let asked = false
-function ask(info) {
-  if (asked) return; asked = true
-  dialog.showMessageBox(win, { type: 'info', buttons: ['Restart now', 'Later'], defaultId: 0, message: `SPR Workspace ${info.version} is ready`, detail: 'Restart to finish updating. It will also install automatically the next time you quit.' })
-    .then(r => { asked = false; if (r.response === 0) { quitting = true; autoUpdater.quitAndInstall() } })
-}
+// 2. Show progress on the taskbar and window title.
+autoUpdater.on('download-progress', p => { if (win) { win.setProgressBar(p.percent / 100); win.setTitle(`SPR Workspace - updating ${Math.round(p.percent)}%`) } })
+// 3. Downloaded: install and relaunch immediately.
+autoUpdater.on('update-downloaded', () => { if (win) win.setProgressBar(-1); quitting = true; setImmediate(() => autoUpdater.quitAndInstall(false, true)) })
 
 app.whenReady().then(() => {
   create()
