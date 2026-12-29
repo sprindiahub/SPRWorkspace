@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 2.3
+- Chat header like Teams: call icon with a dropdown (Video call, Audio call, Schedule a meeting) and a "View and add participants" button. Audio calls join with the camera off (`/meet/N?audio=1`).
+- Desktop 1.2.0: incoming calls open a Teams-style popup bottom-right with a ringtone that repeats until answered, with Accept / Audio only / Decline. Accept opens the app in the meeting. New messages pop up with an inline Reply box (Enter to send) or click to open the chat. Popups are an own always-on-top window (toast.html), shown even when the app is in the tray.
+
 ## 2.2
 - Call lifecycle fixed: a call now has live / ended states. Starting a call posts a "Call started" event; when everyone leaves it posts "Call ended 41m 6s" (or "Missed call" if nobody joined within 90 s). Join buttons appear only while the call is live, so ended calls no longer show "Join meeting". Old `/meet/N` links in history are resolved the same way. New `GET /api/meetings/status?ids=`.
 - Teams-style chat: dark theme by default, header with Chat / Shared / Recap tabs, "Meet now" with a dropdown (Meet now, Schedule a meeting), people count, centred message column, event rows (call started/ended, recording started/stopped/saved, group renamed, people added/removed), recap card with "View recap", composer with emoji / attach / meet toolbar, list filters (All, Unread, Chats, Channels) and collapsible Chats and Teams-and-channels sections.

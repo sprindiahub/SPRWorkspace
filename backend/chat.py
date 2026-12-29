@@ -429,7 +429,8 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
                       JOIN users us ON us.id=mt.organizer_id
                       WHERE mt.id>:a AND mt.cancelled=0 AND mt.organizer_id<>:u AND mt.start_at>=:t AND mt.start_at<=:n
                       ORDER BY mt.id LIMIT 3""", u=u["id"], a=call, t=datetime.utcnow() - timedelta(seconds=90), n=datetime.utcnow() + timedelta(seconds=5)):
-            calls.append({"id": r["id"], "title": r["title"], "who": r["who"], "path": f'/meet/{r["id"]}'})
+            au = (r["title"] or "").startswith("Audio call")
+            calls.append({"id": r["id"], "title": r["title"], "who": r["who"], "audio": au, "path": f'/meet/{r["id"]}' + ("?audio=1" if au else "")})
     if msg >= 0:
         for r in q("""SELECT g.id,g.chat_id,g.body,g.file_name,us.name AS sender,c.kind,c.name AS cname
                       FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u AND cm.removed=0
@@ -437,7 +438,7 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
                       WHERE g.id>:a AND g.user_id<>:u AND g.deleted=0 ORDER BY g.id LIMIT 5""", u=u["id"], a=msg):
             body = (r["body"] or "").strip() or ("Sent a file: " + (r["file_name"] or "attachment"))
             title = r["sender"] if r["kind"] == "direct" else f'{r["sender"]} in {r["cname"] or "chat"}'
-            items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}'})
+            items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}', "chat_id": r["chat_id"]})
     if note >= 0:
         for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' ORDER BY id LIMIT 5", u=u["id"], a=note):
             path = f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/activity')

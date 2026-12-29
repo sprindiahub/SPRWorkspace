@@ -347,6 +347,7 @@ class InstantIn(BaseModel):
     title: Optional[str] = None
     chat_id: Optional[int] = None
     attendee_ids: List[int] = []
+    audio: bool = False
 
 
 @router.post("/api/meetings/instant")
@@ -360,7 +361,7 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
             raise HTTPException(403, "You can only start a meeting in a chat you are in")
         ids |= {r["user_id"] for r in q("SELECT user_id FROM chat_members WHERE chat_id=:c AND removed=0", c=b.chat_id)}
         if not name:
-            name = f"Meeting in {c['name']}" if c["name"] else f"Call with {u['name']}"
+            name = f"Meeting in {c['name']}" if c["name"] else (f"Audio call with {u['name']}" if b.audio else f"Call with {u['name']}")
     ids.discard(u["id"])
     if ids:
         ids &= {r["id"] for r in q("SELECT id FROM users WHERE is_active=1 AND id IN (" + ",".join(str(int(i)) for i in ids) + ")")}
@@ -373,7 +374,7 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
         _notify(i, mid, f"{u['name']} started a meeting: {title}. Join now")
     if b.chat_id:
         import chat
-        chat.event(b.chat_id, u, "call", "Call started", ref=mid)
+        chat.event(b.chat_id, u, "call", "Audio call started" if b.audio else "Call started", ref=mid)
     return {"meeting": _shape(_meeting(mid), u)}
 
 

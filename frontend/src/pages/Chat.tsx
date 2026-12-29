@@ -178,7 +178,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   const pick = (u: Person) => setText(t => t.replace(/@([A-Za-z0-9._-]*)$/, '@' + u.username + ' '))
 
   const nav = useNavigate()
-  const startMeeting = async () => { try { const r = await api.post<{ meeting: { id: number } }>('/meetings/instant', { chat_id: info!.id }); nav('/meet/' + r.meeting.id) } catch (e: any) { toast(e.message) } }
+  const startMeeting = async (audio = false) => { try { const r = await api.post<{ meeting: { id: number } }>('/meetings/instant', { chat_id: info!.id, audio }); nav('/meet/' + r.meeting.id + (audio ? '?audio=1' : '')) } catch (e: any) { toast(e.message) } }
 
   if (err && !info) return <div className="empty-pane"><Icon n="lock" size={34} />{err}</div>
   if (!info) return <div className="empty-pane">Loading…</div>
@@ -193,13 +193,14 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
       <div className="ctitle"><b>{info.kind === 'channel' && <Icon n="hash" size={15} />}{info.name}</b><small>{sub}</small></div>
       <nav className="ctabs">{(['chat', 'shared', 'recap'] as const).map(t => <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t === 'chat' ? 'Chat' : t === 'shared' ? 'Shared' : 'Recap'}</button>)}</nav>
       {info.can_post && <div className="meetnow">
-        <button className="btn sm meet-b" onClick={startMeeting}><Icon n="video" size={16} /><span className="hide-s"> Meet now</span></button>
-        <button className="btn sm meet-d" aria-label="More meeting options" onClick={() => setMenu(!menu)}><Icon n="chevdown" size={14} /></button>
+        <button className="icon-btn callb" aria-label="Call" title="Call" onClick={() => startMeeting(false)}><Icon n="phone" size={19} /></button>
+        <button className="icon-btn calld" aria-label="Call options" onClick={() => setMenu(!menu)}><Icon n="chevdown" size={14} /></button>
         {menu && <div className="menu" onMouseLeave={() => setMenu(false)}>
-          <button onClick={() => { setMenu(false); startMeeting() }}><Icon n="video" size={16} /> Meet now</button>
+          <button onClick={() => { setMenu(false); startMeeting(false) }}><Icon n="video" size={16} /> Video call</button>
+          <button onClick={() => { setMenu(false); startMeeting(true) }}><Icon n="phone" size={16} /> Audio call</button>
           <button onClick={() => { setMenu(false); nav('/calendar') }}><Icon n="calendar" size={16} /> Schedule a meeting</button></div>}
       </div>}
-      <button className={'icon-btn pcount' + (panel ? ' on' : '')} aria-label="Details" title={info.kind === 'direct' ? 'Profile' : 'People'} onClick={() => setPanel(!panel)}><Icon n={info.kind === 'direct' ? 'user' : 'users'} />{info.kind !== 'direct' && <small>{info.members?.length ?? ''}</small>}</button>
+      <button className={'icon-btn pcount' + (panel ? ' on' : '')} aria-label="Details" title="View and add participants" onClick={() => setPanel(!panel)}><Icon n="userplus" />{info.kind !== 'direct' && <small>{info.members?.length ?? ''}</small>}</button>
     </div>
     <div className="cbody">
       <div className="cmain">
@@ -254,7 +255,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
               <div className="ctool">
                 <button className="icon-btn" aria-label="Emoji" title="Emoji" onClick={() => setEmoji(!emoji)}><Icon n="smile" size={19} /></button>
                 <button className="icon-btn" aria-label="Attach file (25 MB max)" title="Attach file (25 MB max)" disabled={busy || !!editing} onClick={() => fileIn.current?.click()}><Icon n="paperclip" size={19} /></button>
-                <button className="icon-btn" aria-label="Start a meeting" title="Meet now" onClick={startMeeting}><Icon n="video" size={19} /></button>
+                <button className="icon-btn" aria-label="Start a meeting" title="Meet now" onClick={() => startMeeting()}><Icon n="video" size={19} /></button>
                 <span className="grow" />
                 <button className="icon-btn sendi" disabled={busy || !text.trim()} aria-label="Send" onClick={send}><Icon n="send" size={20} /></button>
               </div>

@@ -80,22 +80,44 @@ app.whenReady().then(() => {
 })
 
 ipcMain.on('badge', (_e, n) => { tray && tray.setToolTip(n > 0 ? `SPR Workspace (${n} unread)` : 'SPR Workspace'); if (win) win.setOverlayIcon && n === 0 && win.setOverlayIcon(null, '') })
-ipcMain.on('notify', (_e, title, body, route) => {
-  const n = new Notification({ title: String(title).slice(0, 80), body: String(body).slice(0, 200), icon: path.join(__dirname, 'tray.png') })
-  n.on('click', () => { show(); if (route && win) win.webContents.send('open', String(route)) })
-  n.show()
+// Teams-style popups (own always-on-top window): incoming calls ring with Accept / Decline, messages allow an inline reply.
+let toastWin = null, toastReady = false, toastQueue = []
+function ensureToast() {
+  if (toastWin && !toastWin.isDestroyed()) return
+  toastReady = false
+  toastWin = new BrowserWindow({ width: 392, height: 120, show: false, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, resizable: false,
+    hasShadow: false, focusable: true, webPreferences: { preload: path.join(__dirname, 'toast-preload.js'), contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required' } })
+  toastWin.setAlwaysOnTop(true, 'screen-saver')
+  toastWin.loadFile(path.join(__dirname, 'toast.html'))
+  toastWin.webContents.once('did-finish-load', () => { toastReady = true; toastQueue.splice(0).forEach(i => toastWin.webContents.send('toast:add', i)) })
+  toastWin.on('closed', () => { toastWin = null })
+}
+function pushToast(i) {
+  ensureToast()
+  if (toastReady) toastWin.webContents.send('toast:add', i); else toastQueue.push(i)
+}
+function placeToast(h) {
+  if (!toastWin || toastWin.isDestroyed()) return
+  const wa = require('electron').screen.getPrimaryDisplay().workArea, H = Math.min(Math.max(h, 60), wa.height - 20)
+  toastWin.setBounds({ x: wa.x + wa.width - 392, y: wa.y + wa.height - H, width: 392, height: H })
+  if (!toastWin.isVisible()) toastWin.showInactive()
+}
+ipcMain.on('toast:size', (_e, h) => placeToast(Math.ceil(h)))
+ipcMain.on('toast:empty', () => { if (toastWin && !toastWin.isDestroyed()) toastWin.hide() })
+ipcMain.on('toast:act', (_e, a) => {
+  const go = p => { show(); if (win && p) win.webContents.send('open', String(p)) }
+  if (a.action === 'accept' || a.action === 'open') go(a.path)
+  else if (a.action === 'accept-audio') go(String(a.path).split('?')[0] + '?audio=1')
+  else if (a.action === 'reply' && win && a.chat_id && a.text) win.webContents.send('reply', Number(a.chat_id), String(a.text).slice(0, 4000))
 })
-// Incoming call: Teams-style toast with Join / Decline that stays until answered
-const rings = new Map()
-ipcMain.on('ring', (_e, id, who, title, route) => {
-  if (rings.has(id)) return
-  const n = new Notification({
-    title: `${String(who).slice(0, 60)} is calling`, body: String(title).slice(0, 120), icon: path.join(__dirname, 'tray.png'), timeoutType: 'never', urgency: 'critical',
-    actions: [{ type: 'button', text: 'Join' }, { type: 'button', text: 'Decline' }], closeButtonText: 'Decline'
-  })
-  const join = () => { show(); if (win) win.webContents.send('open', String(route)) }
-  n.on('click', join); n.on('action', (_ev, i) => { if (i === 0) join() }); n.on('close', () => rings.delete(id))
-  rings.set(id, n); n.show(); setTimeout(() => { try { n.close() } catch {} rings.delete(id) }, 45000)
-  if (win && !win.isVisible()) win.showInactive(), win.flashFrame(true)
+ipcMain.on('notify', (_e, title, body, route, chatId) => {
+  if (win && win.isVisible() && win.isFocused()) return
+  pushToast({ id: 'm' + Date.now() + Math.random(), kind: 'msg', title: String(title).slice(0, 80), body: String(body).slice(0, 200), path: route, chat_id: chatId })
+})
+const seenCalls = new Set()
+ipcMain.on('ring', (_e, id, who, title, route, audio) => {
+  if (seenCalls.has(id)) return; seenCalls.add(id)
+  pushToast({ id: 'c' + id, kind: 'call', who: String(who).slice(0, 60), body: String(title).slice(0, 120), path: route, audio: !!audio })
+  if (win && !win.isVisible()) win.flashFrame(true)
 })
 app.on('before-quit', () => { quitting = true })

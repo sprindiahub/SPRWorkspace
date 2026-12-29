@@ -67,10 +67,11 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   useEffect(() => {
     const d = (window as any).sprDesktop; if (!d) return
     d.onOpen?.((p: string) => nav(p))
+    d.onReply?.((chatId: number, text: string) => { api.post(`/chats/${chatId}/messages`, { body: text }).catch(() => {}) })
     let msg = -1, note = -1, call = -1, live = true
-    const tick = () => api.get<{ msg: number; note: number; call: number; calls: { id: number; who: string; title: string; path: string }[]; items: { title: string; body: string; path: string }[] }>(`/notify/feed?msg=${msg}&note=${note}&call=${call}`).then(r => {
+    const tick = () => api.get<{ msg: number; note: number; call: number; calls: { id: number; who: string; title: string; path: string; audio?: boolean }[]; items: { title: string; body: string; path: string; chat_id?: number }[] }>(`/notify/feed?msg=${msg}&note=${note}&call=${call}`).then(r => {
       if (!live) return
-      r.items.forEach(i => d.notify(i.title, i.body, i.path)); r.calls.forEach(c => d.ring(c.id, c.who, c.title, c.path)); msg = r.msg; note = r.note; call = r.call
+      r.items.forEach(i => d.notify(i.title, i.body, i.path, i.chat_id)); r.calls.forEach(c => d.ring(c.id, c.who, c.title, c.path, c.audio)); msg = r.msg; note = r.note; call = r.call
     }).catch(() => {})
     tick(); const t = setInterval(tick, 3000); return () => { live = false; clearInterval(t) }
   }, [])

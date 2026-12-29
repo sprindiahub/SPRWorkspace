@@ -18,9 +18,9 @@ function Video({ stream, muted, mirror, fit }: { stream: MediaStream | null; mut
 }
 
 export default function MeetingRoom({ me }: { me: User }) {
-  const { id } = useParams(), nav = useNavigate(), mid = Number(id)
+  const { id } = useParams(), nav = useNavigate(), mid = Number(id), audioOnly = new URLSearchParams(location.search).get('audio') === '1'
   const [meeting, setMeeting] = useState<Meeting | null>(null), [phase, setPhase] = useState<'lobby' | 'in'>('lobby'), [err, setErr] = useState('')
-  const [micOn, setMicOn] = useState(true), [camOn, setCamOn] = useState(true), [sharing, setSharing] = useState(false), [media, setMedia] = useState<'idle' | 'ok' | 'none'>('idle')
+  const [micOn, setMicOn] = useState(true), [camOn, setCamOn] = useState(!audioOnly), [sharing, setSharing] = useState(false), [media, setMedia] = useState<'idle' | 'ok' | 'none'>('idle')
   const [localView, setLocalView] = useState<MediaStream | null>(null), [, bump] = useState(0), [parts, setParts] = useState<Part[]>([])
   const [side, setSide] = useState<'' | 'chat' | 'people'>(''), [msgs, setMsgs] = useState<RMsg[]>([]), [text, setText] = useState(''), [unread, setUnread] = useState(0)
   const [recBy, setRecBy] = useState<number | null>(null), [recName, setRecName] = useState<string | null>(null), [recording, setRecording] = useState(false), [saving, setSaving] = useState(false)
@@ -36,7 +36,7 @@ export default function MeetingRoom({ me }: { me: User }) {
   const getMedia = useCallback(async () => {
     if (!secure) { setMedia('none'); return }
     let s: MediaStream | null = null
-    try { s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: { width: 1280, height: 720 } }) }
+    try { s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: audioOnly ? false : { width: 1280, height: 720 } }) }
     catch {
       try { s = await navigator.mediaDevices.getUserMedia({ audio: true }) } catch { /* no devices or denied */ }
     }
