@@ -556,6 +556,8 @@ def read_one(nid: int, u: dict = Depends(signed_in)):
 
 import chat  # noqa: E402  (chat, teams, departments, files; needs the helpers above)
 app.include_router(chat.router)
+import meetings  # noqa: E402  (calendar, meetings, recordings, people search)
+app.include_router(meetings.router)
 
 
 # ---------------------------------------------------------------- front end (built React app)

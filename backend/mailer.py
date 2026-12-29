@@ -40,3 +40,16 @@ def send_welcome(name: str, email: str, username: str, password: str) -> str:
                   "Please sign in and change your password from the More / profile menu.\n\n- SPR IT")
     threading.Thread(target=_send, args=(m,), daemon=True).start()
     return "sent"
+
+
+def send_invite(email: str, subject: str, body: str, ics: str):
+    """Meeting invitation with a calendar file attached. Silent no-op when SMTP is not configured."""
+    if not email or not configured():
+        return
+    m = EmailMessage()
+    m["From"] = os.getenv("SMTP_FROM", os.getenv("SMTP_USER", "no-reply@localhost"))
+    m["To"] = email
+    m["Subject"] = subject
+    m.set_content(body)
+    m.add_attachment(ics.encode("utf-8"), maintype="text", subtype="calendar", filename="meeting.ics")
+    threading.Thread(target=_send, args=(m,), daemon=True).start()

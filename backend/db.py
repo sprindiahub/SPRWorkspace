@@ -147,10 +147,75 @@ notifications = Table("notifications", meta,
                       Column("user_id", Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
                       Column("task_id", Integer),
                       Column("chat_id", Integer),
+                      Column("meeting_id", Integer),
                       Column("message", Text, nullable=False),
                       Column("is_read", Integer, nullable=False, default=0),
                       Column("created_at", DateTime, default=datetime.utcnow),
                       Index("ix_notif_user", "user_id", "is_read"))
+
+# ---- meetings (calendar + video rooms). Times are UTC.
+meetings = Table("meetings", meta,
+                 Column("id", Integer, primary_key=True, autoincrement=True),
+                 Column("title", String(160), nullable=False),
+                 Column("description", Text),
+                 Column("start_at", DateTime, nullable=False),
+                 Column("end_at", DateTime, nullable=False),
+                 Column("organizer_id", Integer, nullable=False),
+                 Column("chat_id", Integer),                       # optional: channel/group the meeting belongs to
+                 Column("recurrence", String(10), nullable=False, default="none"),   # none|daily|weekly|monthly
+                 Column("repeat_until", DateTime),
+                 Column("cancelled", Integer, nullable=False, default=0),
+                 Column("reminded", Integer, nullable=False, default=0),
+                 Column("recording_by", Integer),                  # who is recording right now (shown to everyone)
+                 Column("created_at", DateTime, default=datetime.utcnow),
+                 Index("ix_meet_start", "start_at"))
+
+meeting_attendees = Table("meeting_attendees", meta,
+                          Column("id", Integer, primary_key=True, autoincrement=True),
+                          Column("meeting_id", Integer, ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False),
+                          Column("user_id", Integer, nullable=False),
+                          Column("response", String(10), nullable=False, default="pending"),   # pending|accepted|declined
+                          UniqueConstraint("meeting_id", "user_id", name="uq_meet_user"),
+                          Index("ix_ma_user", "user_id"))
+
+meeting_presence = Table("meeting_presence", meta,
+                         Column("id", Integer, primary_key=True, autoincrement=True),
+                         Column("meeting_id", Integer, nullable=False),
+                         Column("user_id", Integer, nullable=False),
+                         Column("sid", String(24), nullable=False),     # changes on every join so stale signals are dropped
+                         Column("joined_at", DateTime, nullable=False),
+                         Column("last_seen", DateTime, nullable=False),
+                         UniqueConstraint("meeting_id", "user_id", name="uq_presence"))
+
+meeting_signals = Table("meeting_signals", meta,
+                        Column("id", Integer, primary_key=True, autoincrement=True),
+                        Column("meeting_id", Integer, nullable=False),
+                        Column("from_user", Integer, nullable=False),
+                        Column("to_user", Integer, nullable=False),
+                        Column("sid", String(24), nullable=False),
+                        Column("kind", String(12), nullable=False),    # offer|answer|ice
+                        Column("payload", Text, nullable=False),
+                        Column("created_at", DateTime, default=datetime.utcnow),
+                        Index("ix_sig_to", "meeting_id", "to_user", "id"))
+
+meeting_messages = Table("meeting_messages", meta,
+                         Column("id", Integer, primary_key=True, autoincrement=True),
+                         Column("meeting_id", Integer, nullable=False),
+                         Column("user_id", Integer, nullable=False),
+                         Column("body", Text, nullable=False),
+                         Column("created_at", DateTime, default=datetime.utcnow),
+                         Index("ix_mm_meet", "meeting_id", "id"))
+
+recordings = Table("recordings", meta,
+                   Column("id", Integer, primary_key=True, autoincrement=True),
+                   Column("meeting_id", Integer, nullable=False),
+                   Column("user_id", Integer, nullable=False),
+                   Column("file_key", String(80), nullable=False),
+                   Column("file_type", String(60)),
+                   Column("size", Integer),
+                   Column("seconds", Integer),
+                   Column("created_at", DateTime, default=datetime.utcnow),
+                   Index("ix_rec_meet", "meeting_id"))
 
 audit_logs = Table("audit_logs", meta,
                    Column("id", Integer, primary_key=True, autoincrement=True),
@@ -161,6 +226,12 @@ audit_logs = Table("audit_logs", meta,
 
 def init_schema():
     meta.create_all(engine)
+    # create_all never alters an existing table, so add columns introduced after the first release here
+    from sqlalchemy import inspect
+    cols = {c["name"] for c in inspect(engine).get_columns("notifications")}
+    if "meeting_id" not in cols:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE notifications ADD COLUMN meeting_id INTEGER"))
 
 
 def q(sql: str, **p):

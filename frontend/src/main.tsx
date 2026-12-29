@@ -11,6 +11,8 @@ import Notifications from './pages/Notifications'
 import ChatsPage from './pages/Chat'
 import TeamsPage from './pages/Teams'
 import Admin from './pages/Admin'
+import CalendarPage from './pages/Calendar'
+import MeetingRoom from './pages/MeetingRoom'
 import './styles.css'
 
 let deferredInstall: any = null
@@ -55,10 +57,12 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
   useEffect(() => { poll(); const t = setInterval(() => { if (!document.hidden) poll() }, 8000); return () => clearInterval(t) }, [poll])
   useEffect(() => { window.addEventListener('notif-changed', poll); window.addEventListener('chats-changed', poll); return () => { window.removeEventListener('notif-changed', poll); window.removeEventListener('chats-changed', poll) } }, [poll])
   useEffect(() => { const s = () => { if (!document.hidden) api.post('/me/seen').catch(() => {}) }; s(); const t = setInterval(s, 45000); return () => clearInterval(t) }, [])
+  const prevTotal = React.useRef(0)
+  useEffect(() => { const d = (window as any).sprDesktop, t = unread + chatUnread; if (d) { d.badge(t); if (t > prevTotal.current && document.hidden) d.notify('SPR Workspace', `${t} unread`) } prevTotal.current = t }, [unread, chatUnread])
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
   const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
   const out = () => { auth.clear(); onOut(); nav('/') }
-  const full = /^\/(chat|teams)/.test(loc.pathname)
+  const full = /^\/(chat|teams|calendar)/.test(loc.pathname)
   const task = /^\/(tasks|workspace|archive)/.test(loc.pathname)
   const item = (to: string, label: string, icon: string, badge?: number) =>
     <NavLink to={to} className={({ isActive }) => (isActive || (to === '/tasks' && task) ? 'active' : '')}><span style={{ position: 'relative', display: 'grid' }}><Icon n={icon as any} size={22} />{!!badge && <em>{badge > 99 ? '99+' : badge}</em>}</span>{label}</NavLink>
@@ -68,6 +72,7 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
       <img className="logo-img" src="/spr_logo_white.png" alt="SPR" />
       {item('/notifications', 'Activity', 'activity', unread)}
       {item('/chat', 'Chat', 'chat', chatUnread)}
+      {item('/calendar', 'Calendar', 'calendar')}
       {item('/teams', 'Teams', 'users')}
       {item('/tasks', 'Tasks', 'check')}
       {isSA(user) && item('/admin', 'Admin', 'settings')}
@@ -84,6 +89,9 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
         <Route path="/chat/:id" element={<ChatsPage me={user} />} />
         <Route path="/teams" element={<TeamsPage me={user} />} />
         <Route path="/teams/:id" element={<TeamsPage me={user} />} />
+        <Route path="/calendar" element={<CalendarPage me={user} />} />
+        <Route path="/calendar/:id" element={<CalendarPage me={user} />} />
+        <Route path="/meet/:id" element={<MeetingRoom me={user} />} />
         <Route path="/tasks" element={<Dashboard />} />
         <Route path="/workspace" element={<Workspace user={user} />} />
         <Route path="/workspace/:id" element={<Workspace user={user} />} />
@@ -95,7 +103,7 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
     </main>
     <nav className="tabbar">
       <NavLink to="/chat"><span><Icon n="chat" size={22} />{!!chatUnread && <em>{chatUnread > 99 ? '99+' : chatUnread}</em>}</span>Chat</NavLink>
-      <NavLink to="/teams"><span><Icon n="users" size={22} /></span>Teams</NavLink>
+      <NavLink to="/calendar"><span><Icon n="calendar" size={22} /></span>Calendar</NavLink>
       <NavLink to="/tasks" className={() => (task ? 'active' : '')}><span><Icon n="check" size={22} /></span>Tasks</NavLink>
       <NavLink to="/notifications"><span><Icon n="activity" size={22} />{!!unread && <em>{unread > 99 ? '99+' : unread}</em>}</span>Activity</NavLink>
       <button className={more ? 'on' : ''} onClick={() => setMore(true)}><span><Icon n="more" size={22} /></span>More</button>
@@ -103,6 +111,7 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
     {more && <div className="sheet-bg" onClick={() => setMore(false)}><div className="sheet" onClick={e => e.stopPropagation()}>
       <div className="sheet-grab" />
       <div className="row" style={{ gap: 12, marginBottom: 6 }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
+      <button className="sheet-item" onClick={() => { setMore(false); nav('/teams') }}><Icon n="users" size={18} /> Teams</button>
       {isSA(user) && <button className="sheet-item" onClick={() => { setMore(false); nav('/admin') }}><Icon n="settings" size={18} /> Admin console</button>}
       {!isStandalone() && <button className="sheet-item" onClick={() => { setMore(false); install() }}><Icon n="install" size={18} /> Add to home screen</button>}
       <button className="sheet-item" onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={18} /> {dark ? 'Light mode' : 'Dark mode'}</button>

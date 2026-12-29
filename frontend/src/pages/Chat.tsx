@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, auth, ChatInfo, ChatItem, fmtDay, fmtSize, fmtTime, isSA, MAX_FILE, Msg, Person, qs, shortAgo, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, Err, isOnline, Modal, toast } from '../ui'
@@ -32,7 +32,9 @@ function ImageThumb({ m }: { m: Msg }) {
   }, [m.id])
   return src ? <img className="msg-img" src={src} alt={m.file!.name} onClick={() => window.open(src)} /> : <div className="msg-img ph" />
 }
-const Body = ({ text }: { text: string }) => <>{text.split(/(@[A-Za-z0-9._-]{3,40})/g).map((p, i) => p.startsWith('@') && p.length > 3 ? <span key={i} className="mention">{p}</span> : p)}</>
+const Body = ({ text }: { text: string }) => <>{text.split(/(@[A-Za-z0-9._-]{3,40}|\/meet\/\d+)/g).map((p, i) => /^\/meet\/\d+$/.test(p)
+  ? <Link key={i} className="btn sm joinlink" to={p} onClick={e => e.stopPropagation()}><Icon n="video" size={14} /> Join meeting</Link>
+  : p.startsWith('@') && p.length > 3 ? <span key={i} className="mention">{p}</span> : p)}</>
 const REACT: { k: string; icon: string; label: string }[] = [{ k: 'like', icon: 'thumb', label: 'Like' }, { k: 'heart', icon: 'heart', label: 'Love' }, { k: 'done', icon: 'check', label: 'Done' }]
 
 export const kindIcon = (k: string) => k === 'channel' ? 'hash' : k === 'group' ? 'users' : 'user'
@@ -122,6 +124,9 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   const sugg = mq && info?.members ? info.members.filter(p => p.id !== me.id && p.username && (p.username.toLowerCase().startsWith(mq[2].toLowerCase()) || p.name.toLowerCase().includes(mq[2].toLowerCase()))).slice(0, 5) : []
   const pick = (u: Person) => setText(t => t.replace(/@([A-Za-z0-9._-]*)$/, '@' + u.username + ' '))
 
+  const nav = useNavigate()
+  const startMeeting = async () => { try { const r = await api.post<{ meeting: { id: number } }>('/meetings/instant', { chat_id: info!.id }); nav('/meet/' + r.meeting.id) } catch (e: any) { toast(e.message) } }
+
   if (err && !info) return <div className="empty-pane"><Icon n="lock" size={34} />{err}</div>
   if (!info) return <div className="empty-pane">Loading…</div>
   const o = info.other as any
@@ -133,6 +138,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
       <button className="icon-btn back-m" aria-label="Back" onClick={onBack}><Icon n="back" /></button>
       {info.kind === 'direct' && o ? <Ava p={o} size={38} online={isOnline(o.last_seen)} /> : <GroupBadge icon={kindIcon(info.kind)} size={38} />}
       <div className="ctitle"><b>{info.kind === 'channel' && <Icon n="hash" size={15} />}{info.name}</b><small>{sub}</small></div>
+      {info.can_post && <button className="icon-btn" aria-label="Start meeting" title="Start a meeting" onClick={startMeeting}><Icon n="video" /></button>}
       <button className={'icon-btn' + (panel ? ' on' : '')} aria-label="Details" title={info.kind === 'direct' ? 'Profile' : 'People'} onClick={() => setPanel(!panel)}><Icon n={info.kind === 'direct' ? 'user' : 'users'} /></button>
     </div>
     <div className="cbody">

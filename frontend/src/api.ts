@@ -24,7 +24,15 @@ export type Task = {
   created_at: string; updated_at: string; participants: Person[]; note_count: number; notes?: Note[]
 }
 export type Note = { id: number; user_id: number; user_name: string; user_color: string; note_text: string; note_type: 'original' | 'reply'; edited: number; created_at: string }
-export type Notif = { id: number; task_id: number | null; chat_id?: number | null; message: string; is_read: number; created_at: string }
+export type Notif = { id: number; task_id: number | null; chat_id?: number | null; meeting_id?: number | null; message: string; is_read: number; created_at: string }
+export type Attendee = Person & { response: 'pending' | 'accepted' | 'declined' }
+export type Meeting = {
+  id: number; title: string; description: string | null; start_at: string; end_at: string; organizer_id: number; organizer_name: string
+  chat_id: number | null; chat_name?: string; recurrence: 'none' | 'daily' | 'weekly' | 'monthly'; repeat_until: string | null; cancelled: boolean; live: number
+  my_response?: 'pending' | 'accepted' | 'declined' | 'organizer' | null; attendee_count?: number; attendees?: Attendee[]
+  recordings?: { id: number; seconds: number | null; size: number | null; created_at: string; by_name: string }[]; recording_by?: number | null
+}
+export type PersonHit = Person & { department?: string | null; role?: string; last_seen?: string | null; online?: boolean }
 export const MAX_FILE = 25 * 1024 * 1024
 export const fmtSize = (n: number) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB'
 export const fmtTime = (s: string) => new Date(s).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
@@ -74,5 +82,8 @@ export const qs = (o: Record<string, string | number | undefined>) =>
 
 export const initials = (n: string) => n.split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase()
 export const fmtDate = (s?: string | null) => s ? new Date(s.length === 10 ? s + 'T00:00:00' : s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'
+export const fmtClock = (s: string) => new Date(s).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })
+export const toLocalInput = (d: Date) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16) }
+export const fmtDur = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0') }
 export const fmtDT = (s: string) => new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 export const isOverdue = (t: { due_date: string | null; status: string }) => !!t.due_date && t.status === 'Open' && t.due_date < new Date().toISOString().slice(0, 10)

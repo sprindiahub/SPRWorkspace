@@ -7,3 +7,4 @@ FastAPI (backend/main.py, chat.py, db.py, mailer.py; SQLAlchemy Core with raw SQ
 - Files: backend/data/files, 25 MB limit. Real-time is polling (8 s), not websockets.
 - Timestamps are UTC, returned as ISO strings with `Z` by `clean()`.
 - Dev ports: backend 8050, Vite 5230.
+- Meetings: backend/meetings.py, pages Calendar.tsx and MeetingRoom.tsx. WebRTC mesh signalled by polling (1.5 s); recording is client-side MediaRecorder uploaded to `recordings`. Camera/mic need HTTPS or localhost. Desktop tray app in `desktop/` (Electron).

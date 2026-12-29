@@ -1,5 +1,12 @@
 ﻿# Changelog
 
+## 2.1
+- Meetings: calendar (month grid, agenda, upcoming), scheduling with attendees, recurrence, linked chat, accept/decline, .ics export, 10-minute reminders, e-mail invites when SMTP is set.
+- Meeting room: WebRTC video/audio (peer-to-peer, signalling through the API by polling), screen share, in-meeting chat, people list, recording saved to the meeting. Camera, mic and recording need HTTPS (blocked on plain http://192.168.1.40:8006).
+- Chat: Start meeting button, /meet/<id> links render as Join buttons. People search with one-click chat already in New chat.
+- Desktop: Electron tray app in `desktop/` (close to tray, start with Windows, unread tooltip, native notifications).
+- Notifications for meetings open the meeting.
+
 ## 2.0
 - SPR Workspace: new app replicated from spr-task-manager. Teams-style chat (channels, groups, direct), departments and teams, read-only history after removal, file sharing, mentions, reactions, Super Admin console (people, departments, audit), outline-icon UI, rail navigation on desktop and tab bar on mobile. Task Management kept as a feature.
 ## 2026-12-28 - 1.1 Mobile-first + installable app
