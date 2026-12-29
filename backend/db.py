@@ -42,6 +42,8 @@ users = Table("users", meta,
               Column("department_id", Integer),
               Column("last_seen", DateTime),
               Column("pastel_color", String(9), nullable=False, default="#E2F0CB"),
+              Column("phone", String(30)),
+              Column("photo", String(80)),
               Column("is_active", Integer, nullable=False, default=1),
               Column("token_ver", Integer, nullable=False, default=1),
               Column("created_at", DateTime, default=datetime.utcnow))
@@ -228,6 +230,11 @@ def init_schema():
     meta.create_all(engine)
     # create_all never alters an existing table, so add columns introduced after the first release here
     from sqlalchemy import inspect
+    ucols = {c["name"] for c in inspect(engine).get_columns("users")}
+    for col, ddl in (("phone", "VARCHAR(30)"), ("photo", "VARCHAR(80)")):
+        if col not in ucols:
+            with engine.begin() as c:
+                c.execute(text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
     cols = {c["name"] for c in inspect(engine).get_columns("notifications")}
     if "meeting_id" not in cols:
         with engine.begin() as c:

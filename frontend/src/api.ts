@@ -2,7 +2,7 @@
 const TOKEN = 'spr_ws_token'
 const USER = 'spr_ws_user'
 
-export type User = { id: number; username: string; name: string; email?: string | null; role: 'superadmin' | 'user'; title?: string | null; department_id?: number | null; pastel_color: string; is_active?: number; last_seen?: string | null }
+export type User = { id: number; username: string; name: string; email?: string | null; role: 'superadmin' | 'user'; title?: string | null; department_id?: number | null; pastel_color: string; phone?: string | null; photo?: string | null; is_active?: number; last_seen?: string | null }
 export type Person = { id: number; name: string; pastel_color: string; title?: string | null; username?: string; email?: string | null }
 export type Dept = { id: number; name: string; description: string | null; people: number }
 export type Channel = { id: number; name: string; description: string | null; unread: number; removed: number }

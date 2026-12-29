@@ -488,3 +488,6 @@ body.in-room .tabbar,body.in-room .appbar,body.in-room .rail{display:none!import
  .room-stage.g2,.room-stage.g3,.room-stage.g4{grid-template-columns:1fr 1fr}.room-stage.g2{grid-template-columns:1fr;grid-template-rows:1fr 1fr}
 }
 .joinlink{text-decoration:none;margin-top:4px}
+.ava img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.rail button.ri .ava{margin:0 auto}
+.col{display:flex;flex-direction:column}

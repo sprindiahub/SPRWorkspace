@@ -3,7 +3,8 @@ import ReactDOM from 'react-dom/client'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, auth, isSA, roleLabel, User } from './api'
 import { Icon } from './icons'
-import { Ava, Err, Toaster } from './ui'
+import { Ava, Err, Toaster, setPhotos } from './ui'
+import Profile from './pages/Profile'
 import Dashboard from './pages/Dashboard'
 import Workspace from './pages/Workspace'
 import Archive from './pages/Archive'
@@ -47,7 +48,9 @@ function TasksBar() {
   return <div className="chiprow" style={{ padding: '14px 32px 0' }}>{items.map(([to, l]) => <NavLink key={to} to={to} className={({ isActive }) => 'fchip' + (isActive ? ' on' : '')}>{l}</NavLink>)}</div>
 }
 
-function Shell({ user, onOut }: { user: User; onOut: () => void }) {
+function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser: (u: User) => void }) {
+  const [prof, setProf] = useState(false)
+  useEffect(() => { const f = () => api.get<Record<string, string>>('/people/photos').then(setPhotos).catch(() => {}); f(); const t = setInterval(f, 60000); return () => clearInterval(t) }, [])
   const [more, setMore] = useState(false), [dark, setDark] = useState(dark0), [unread, setUnread] = useState(0), [chatUnread, setChatUnread] = useState(0)
   const nav = useNavigate(), loc = useLocation()
   const poll = useCallback(() => {
@@ -82,8 +85,9 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
       {hasDesk && <a className="ri" title="Download the Windows desktop app" href="/downloads/desktop" download><Icon n="install" size={20} />Desktop</a>}
       <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
       <button className="ri" title="Sign out" onClick={out}><Icon n="logout" size={20} />Sign out</button>
-      <div title={`${user.name} · ${roleLabel(user)}`} style={{ marginTop: 6 }}><Ava p={user} size={40} /></div>
+      <button className="ri" title="My profile" onClick={() => setProf(true)} style={{ marginTop: 6 }}><Ava p={user} size={40} /></button>
     </aside>
+    {prof && <Profile user={user} onUser={onUser} onClose={() => setProf(false)} />}
     <main className={full ? 'fill' : ''}>
       {task && <TasksBar />}
       <Routes>
@@ -113,7 +117,8 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
     </nav>
     {more && <div className="sheet-bg" onClick={() => setMore(false)}><div className="sheet" onClick={e => e.stopPropagation()}>
       <div className="sheet-grab" />
-      <div className="row" style={{ gap: 12, marginBottom: 6 }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
+      <div className="row" style={{ gap: 12, marginBottom: 6 }} onClick={() => { setMore(false); setProf(true) }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
+      <button className="sheet-item" onClick={() => { setMore(false); setProf(true) }}><Icon n="user" size={18} /> My profile</button>
       <button className="sheet-item" onClick={() => { setMore(false); nav('/teams') }}><Icon n="users" size={18} /> Teams</button>
       {isSA(user) && <button className="sheet-item" onClick={() => { setMore(false); nav('/admin') }}><Icon n="settings" size={18} /> Admin console</button>}
       {!isStandalone() && <button className="sheet-item" onClick={() => { setMore(false); install() }}><Icon n="install" size={18} /> Add to home screen</button>}
@@ -127,6 +132,6 @@ function Shell({ user, onOut }: { user: User; onOut: () => void }) {
 function App() {
   const [user, setUser] = useState<User | null>(auth.token() ? auth.user() : null)
   useEffect(() => { if (user) api.get<{ user: User }>('/auth/me').then(r => setUser(r.user)).catch(() => {}) }, [])
-  return <BrowserRouter>{user ? <Shell user={user} onOut={() => setUser(null)} /> : <Login onIn={setUser} />}</BrowserRouter>
+  return <BrowserRouter>{user ? <Shell user={user} onOut={() => setUser(null)} onUser={setUser} /> : <Login onIn={setUser} />}</BrowserRouter>
 }
 ReactDOM.createRoot(document.getElementById('root')!).render(<App />)

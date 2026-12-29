@@ -153,7 +153,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
             return <div key={m.id}>
               {newDay && <div className="daysep"><span>{day}</span></div>}
               <div className={'msg' + (mine ? ' mine' : '') + (cont ? ' cont' : '') + (sel === m.id ? ' sel' : '')} onClick={e => { e.stopPropagation(); setSel(sel === m.id ? null : m.id) }}>
-                {!mine && (cont ? <span className="ava-sp" /> : <Ava p={{ name: m.user_name, pastel_color: m.user_color }} size={34} />)}
+                {!mine && (cont ? <span className="ava-sp" /> : <Ava p={{ id: m.user_id, name: m.user_name, pastel_color: m.user_color }} size={34} />)}
                 <div className="bub">
                   {!cont && <div className="mh"><b>{mine ? 'You' : m.user_name}</b><span>{fmtTime(m.created_at)}</span></div>}
                   {m.deleted ? <div className="gone">This message was deleted</div> : <>

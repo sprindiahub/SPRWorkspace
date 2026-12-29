@@ -49,7 +49,8 @@ def make_token(u: dict) -> str:
 
 def public_user(u: dict) -> dict:
     return {"id": u["id"], "username": u["username"], "name": u["name"], "email": u.get("email"),
-            "role": u["role"], "title": u.get("title"), "department_id": u.get("department_id"), "pastel_color": u["pastel_color"]}
+            "role": u["role"], "title": u.get("title"), "department_id": u.get("department_id"), "pastel_color": u["pastel_color"],
+            "phone": u.get("phone"), "photo": u.get("photo")}
 
 
 def signed_in(cred: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
@@ -557,7 +558,9 @@ def read_one(nid: int, u: dict = Depends(signed_in)):
 import chat  # noqa: E402  (chat, teams, departments, files; needs the helpers above)
 app.include_router(chat.router)
 import meetings  # noqa: E402  (calendar, meetings, recordings, people search)
+import userprofile as profile_api  # noqa: E402  (own profile and photo)
 app.include_router(meetings.router)
+app.include_router(profile_api.router)
 
 
 # ---------------------------------------------------------------- front end (built React app)

@@ -14,9 +14,16 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
 }
 
 export const isOnline = (s?: string | null) => !!s && Date.now() - new Date(s).getTime() < 90000
-export const Ava = ({ p, size = 36, online }: { p: { name: string; pastel_color: string; last_seen?: string | null }; size?: number; online?: boolean }) =>
-  <span className="ava" style={{ width: size, height: size, background: p.pastel_color, fontSize: Math.max(11, size * 0.36) }} title={p.name}>{initials(p.name)}
+let photoMap: Record<string, string> = {}
+export const setPhotos = (m: Record<string, string>) => { photoMap = m; window.dispatchEvent(new Event('photos')) }
+export const Ava = ({ p, size = 36, online }: { p: { id?: number; name: string; pastel_color: string; last_seen?: string | null; photo?: string | null }; size?: number; online?: boolean }) => {
+  const [, tick] = useState(0)
+  useEffect(() => { const f = () => tick(n => n + 1); window.addEventListener('photos', f); return () => window.removeEventListener('photos', f) }, [])
+  const ph = p.photo || (p.id != null ? photoMap[String(p.id)] : undefined)
+  return <span className="ava" style={{ width: size, height: size, background: p.pastel_color, fontSize: Math.max(11, size * 0.36) }} title={p.name}>
+    {ph ? <img src={'/api/photo/' + ph} alt={p.name} /> : initials(p.name)}
     {online !== undefined && <i className={'dot' + (online ? ' on' : '')} />}</span>
+}
 
 let push: (m: string) => void = () => {}
 export const toast = (m: string) => push(m)

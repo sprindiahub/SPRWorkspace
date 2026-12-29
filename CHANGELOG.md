@@ -1,6 +1,7 @@
 ﻿# Changelog
 
 ## 2.1
+- My profile: click your avatar (rail) or More > My profile to change your photo, name, job title and phone. Photos show everywhere (chat, teams, calendar, meetings). Backend: backend/userprofile.py, users.phone and users.photo.
 - Desktop installer download: Desktop button in the rail (when the installer is on the server at backend/data/downloads/SPR-Workspace-Setup.exe, route /downloads/desktop). index.html is now served with no-cache so new releases appear without a hard refresh.
 - Meetings: calendar (month grid, agenda, upcoming), scheduling with attendees, recurrence, linked chat, accept/decline, .ics export, 10-minute reminders, e-mail invites when SMTP is set.
 - Meeting room: WebRTC video/audio (peer-to-peer, signalling through the API by polling), screen share, in-meeting chat, people list, recording saved to the meeting. Camera, mic and recording need HTTPS (blocked on plain http://192.168.1.40:8006).
