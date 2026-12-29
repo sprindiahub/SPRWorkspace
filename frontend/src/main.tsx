@@ -22,7 +22,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 const isStandalone = () => window.matchMedia('(display-mode:standalone)').matches || (navigator as any).standalone === true
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
 
-const dark0 = localStorage.getItem('spr_dark') === '1'
+const dark0 = localStorage.getItem('spr_dark') !== '0'
 document.documentElement.dataset.theme = dark0 ? 'dark' : 'light'
 
 function Login({ onIn }: { onIn: (u: User) => void }) {

@@ -289,7 +289,10 @@ def chat_rename(cid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
         raise HTTPException(404, "Chat not found")
     if not b.name.strip():
         raise HTTPException(400, "Name is required")
+    old = q1("SELECT name FROM chats WHERE id=:i", i=cid)["name"]
     x("UPDATE chats SET name=:n, description=:d WHERE id=:i", n=b.name.strip(), d=(b.description or "").strip() or None, i=cid)
+    if old != b.name.strip():
+        event(cid, a, "sys", f"{a['name']} changed the group name to {b.name.strip()}")
     return {"ok": True}
 
 
@@ -329,8 +332,10 @@ def group_add(cid: int, b: MembersIn, a: dict = Depends(m.sa_only)):
     if not c or c["kind"] != "group":
         raise HTTPException(400, "Members of a team channel are managed from the team")
     for i in b.user_ids:
-        if q1("SELECT id FROM users WHERE id=:i AND is_active=1", i=i):
+        who = q1("SELECT name FROM users WHERE id=:i AND is_active=1", i=i)
+        if who:
             _chat_add(cid, i)
+            event(cid, a, "sys", f"{a['name']} added {who['name']} to the chat")
     audit(a["id"], "group_add_members", details=f"{cid}:{b.user_ids}")
     return {"ok": True}
 
@@ -341,6 +346,9 @@ def group_remove(cid: int, uid: int, a: dict = Depends(m.sa_only)):
     if not c or c["kind"] != "group":
         raise HTTPException(400, "Members of a team channel are managed from the team")
     _chat_remove(cid, uid)
+    who = q1("SELECT name FROM users WHERE id=:i", i=uid)
+    if who:
+        event(cid, a, "sys", f"{a['name']} removed {who['name']} from the chat")
     audit(a["id"], "group_remove_member", details=f"{cid}:{uid}")
     return {"ok": True}
 
@@ -477,7 +485,7 @@ def _shape(rows: List[dict]) -> List[dict]:
     for r in rows:
         d = {"id": r["id"], "chat_id": r["chat_id"], "user_id": r["user_id"], "user_name": r["user_name"], "user_color": r["user_color"],
              "body": None if r["deleted"] else r["body"], "deleted": r["deleted"], "edited": r["edited"], "created_at": r["created_at"],
-             "reactions": rx.get(r["id"], {}), "reply": None, "file": None}
+             "reactions": rx.get(r["id"], {}), "reply": None, "file": None, "kind": r.get("kind"), "ref": r.get("ref")}
         if r["file_key"] and not r["deleted"]:
             d["file"] = {"name": r["file_name"], "size": r["file_size"], "type": r["file_type"]}
         if r["reply_to"]:
@@ -522,12 +530,12 @@ def _mentions(chat: dict, body: str, u: dict):
             insert(db.notifications, user_id=r["id"], chat_id=chat["id"], message=f"{u['name']} mentioned you in {title}", is_read=0)
 
 
-def _post(c, u, body, reply_to=None, file=None) -> dict:
+def _post(c, u, body, reply_to=None, file=None, kind=None, ref=None) -> dict:
     if reply_to and not q1("SELECT id FROM messages WHERE id=:i AND chat_id=:c", i=reply_to, c=c["id"]):
         reply_to = None
     f = file or {}
     mid = insert(db.messages, chat_id=c["id"], user_id=u["id"], body=body, reply_to=reply_to, edited=0, deleted=0,
-                 file_name=f.get("name"), file_key=f.get("key"), file_size=f.get("size"), file_type=f.get("type"))
+                 file_name=f.get("name"), file_key=f.get("key"), file_size=f.get("size"), file_type=f.get("type"), kind=kind, ref=ref)
     x("UPDATE chat_members SET last_read_id=:m WHERE chat_id=:c AND user_id=:u", m=mid, c=c["id"], u=u["id"])
     _mentions(c, body or "", u)
     return _shape(q(MSG_SQL + " WHERE g.id=:i", i=mid))[0]
@@ -544,6 +552,16 @@ def send(cid: int, b: MsgIn, u: dict = Depends(m.signed_in)):
     if len(body) > 8000:
         raise HTTPException(400, "Message is too long")
     return {"message": _post(c, u, body, b.reply_to)}
+
+
+def event(cid: int, actor: dict, kind: str, body: str, ref=None):
+    """A system row in the chat (call started, someone added...). Never fails the caller."""
+    try:
+        c = q1("SELECT * FROM chats WHERE id=:i", i=cid)
+        if c:
+            _post(c, actor, body, kind=kind, ref=ref)
+    except Exception as e:
+        print("chat event failed:", e)
 
 
 @router.post("/api/chats/{cid}/files")

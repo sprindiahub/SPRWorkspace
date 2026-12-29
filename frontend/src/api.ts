@@ -16,6 +16,7 @@ export type ChatItem = {
 export type ChatInfo = { id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; team_name?: string; removed: number; can_post: boolean; other?: Person & { last_seen?: string | null }; members?: Person[] }
 export type Msg = {
   id: number; chat_id: number; user_id: number; user_name: string; user_color: string; body: string | null; deleted: number; edited: number; created_at: string
+  kind?: string | null; ref?: number | null
   reactions: Record<string, number[]>; reply: { id: number; user_name: string; text: string } | null; file: { name: string; size: number; type: string } | null
 }
 export type Task = {
@@ -87,3 +88,5 @@ export const toLocalInput = (d: Date) => { const z = new Date(d.getTime() - d.ge
 export const fmtDur = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0') }
 export const fmtDT = (s: string) => new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 export const isOverdue = (t: { due_date: string | null; status: string }) => !!t.due_date && t.status === 'Open' && t.due_date < new Date().toISOString().slice(0, 10)
+
+export type CallStatus = { state: 'live' | 'ended' | 'scheduled' | 'cancelled'; title: string; start_at: string | null; end_at: string | null; seconds: number; live: number; recordings: { id: number; seconds: number; size: number }[] }

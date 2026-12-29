@@ -134,6 +134,8 @@ messages = Table("messages", meta,
                  Column("file_size", Integer), Column("file_type", String(100)),
                  Column("edited", Integer, nullable=False, default=0),
                  Column("deleted", Integer, nullable=False, default=0),
+                 Column("kind", String(12)),                       # NULL = normal message; call|call_end|rec|rec_saved|sys = event row
+                 Column("ref", Integer),                           # meeting id for call/recording events
                  Column("created_at", DateTime, default=datetime.utcnow),
                  Index("ix_msg_chat", "chat_id", "id"))
 
@@ -169,6 +171,9 @@ meetings = Table("meetings", meta,
                  Column("cancelled", Integer, nullable=False, default=0),
                  Column("reminded", Integer, nullable=False, default=0),
                  Column("recording_by", Integer),                  # who is recording right now (shown to everyone)
+                 Column("call_started_at", DateTime),              # current/last call in this meeting
+                 Column("ended_at", DateTime),                     # NULL while the call is live
+                 Column("had_joined", Integer, nullable=False, default=0),
                  Column("created_at", DateTime, default=datetime.utcnow),
                  Index("ix_meet_start", "start_at"))
 
@@ -239,6 +244,13 @@ def init_schema():
     if "meeting_id" not in cols:
         with engine.begin() as c:
             c.execute(text("ALTER TABLE notifications ADD COLUMN meeting_id INTEGER"))
+    for tbl, add in (("messages", (("kind", "VARCHAR(12)"), ("ref", "INTEGER"))),
+                     ("meetings", (("call_started_at", "DATETIME"), ("ended_at", "DATETIME"), ("had_joined", "INTEGER NOT NULL DEFAULT 0")))):
+        have = {c["name"] for c in inspect(engine).get_columns(tbl)}
+        for col, ddl in add:
+            if col not in have:
+                with engine.begin() as c:
+                    c.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}"))
 
 
 def q(sql: str, **p):

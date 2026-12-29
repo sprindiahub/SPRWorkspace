@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, auth, ChatInfo, ChatItem, fmtDay, fmtSize, fmtTime, isSA, MAX_FILE, Msg, Person, qs, shortAgo, User } from '../api'
+import { api, auth, CallStatus, ChatInfo, ChatItem, fmtDay, fmtSize, fmtTime, isSA, MAX_FILE, Msg, Person, qs, shortAgo, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, Err, isOnline, Modal, toast } from '../ui'
 
@@ -32,9 +32,48 @@ function ImageThumb({ m }: { m: Msg }) {
   }, [m.id])
   return src ? <img className="msg-img" src={src} alt={m.file!.name} onClick={() => window.open(src)} /> : <div className="msg-img ph" />
 }
-const Body = ({ text }: { text: string }) => <>{text.split(/(@[A-Za-z0-9._-]{3,40}|\/meet\/\d+)/g).map((p, i) => /^\/meet\/\d+$/.test(p)
-  ? <Link key={i} className="btn sm joinlink" to={p} onClick={e => e.stopPropagation()}><Icon n="video" size={14} /> Join meeting</Link>
-  : p.startsWith('@') && p.length > 3 ? <span key={i} className="mention">{p}</span> : p)}</>
+const Body = ({ text, st }: { text: string; st: Record<number, CallStatus> }) => <>{text.split(/(@[A-Za-z0-9._-]{3,40}|\/meet\/\d+)/g).map((p, i) => {
+  if (/^\/meet\/\d+$/.test(p)) {
+    const s = st[+p.slice(6)]
+    if (!s) return <span key={i} className="muted-chip"><Icon n="video" size={14} /> Meeting</span>
+    return s.state === 'live' || s.state === 'scheduled'
+      ? <Link key={i} className="btn sm joinlink" to={p} onClick={e => e.stopPropagation()}><Icon n="video" size={14} /> {s.state === 'live' ? 'Join meeting' : 'Open meeting'}</Link>
+      : <span key={i} className="muted-chip"><Icon n="hangup" size={14} /> {s.state === 'cancelled' ? 'Meeting cancelled' : 'Meeting ended'}</span>
+  }
+  return p.startsWith('@') && p.length > 3 ? <span key={i} className="mention">{p}</span> : p
+})}</>
+const fmtDur = (s: number) => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`
+const range = (s?: CallStatus) => s?.start_at ? `${fmtDay(s.start_at)}, ${fmtTime(s.start_at)}${s.end_at ? ' – ' + fmtTime(s.end_at) : ''}` : ''
+const EMOJI = ['😀', '😂', '😊', '😍', '👍', '🙏', '👏', '🎉', '🔥', '❤️', '😢', '😮', '🤔', '👀', '✅', '💯']
+
+async function playRec(id: number, name: string) {
+  try {
+    const r = await fetch(`/api/recordings/${id}/file`, { headers: { Authorization: 'Bearer ' + auth.token() } })
+    if (!r.ok) throw new Error('Recording is not available')
+    const b = await r.blob(), a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+  } catch (e: any) { toast(e.message) }
+}
+function RecapCard({ m, s }: { m: Msg; s?: CallStatus }) {
+  const [open, setOpen] = useState(false)
+  return <div className="recap">
+    <div className="recap-t"><b>{s?.title || 'Meeting'}</b><small>{range(s)}</small>
+      <span className="muted-chip"><Icon n="record" size={13} /> Recording{s?.recordings.length ? ` · ${fmtDur(s.recordings.reduce((a, r) => a + r.seconds, 0))}` : ''}</span></div>
+    <button className="btn sm" onClick={() => setOpen(!open)}>{open ? 'Hide recap' : 'View recap'}</button>
+    {open && <div className="recap-b">
+      <p>Call length: <b>{fmtDur(s?.seconds || 0)}</b></p>
+      {s?.recordings.length ? s.recordings.map((r, i) => <div key={r.id} className="row" style={{ gap: 8 }}><Icon n="record" size={15} /><span>Recording {i + 1} · {fmtDur(r.seconds)} · {fmtSize(r.size)}</span>
+        <button className="btn ghost sm" onClick={() => playRec(r.id, `${s.title}-${i + 1}.webm`)}><Icon n="download" size={14} /> Download</button></div>) : <p className="mute">No recording was saved.</p>}
+    </div>}
+  </div>
+}
+function EventRow({ m, st, canJoin }: { m: Msg; st: Record<number, CallStatus>; canJoin: boolean }) {
+  const s = m.ref ? st[m.ref] : undefined
+  if (m.kind === 'rec_saved') return <div className="evt big"><span className="evt-i"><Icon n="video" size={16} /></span><div className="evt-b"><div className="evt-l">{m.body} <small>{fmtTime(m.created_at)}</small></div><RecapCard m={m} s={s} /></div></div>
+  const icon = m.kind === 'call' ? 'video' : m.kind === 'call_end' ? 'hangup' : m.kind === 'rec' ? 'record' : 'users'
+  return <div className="evt"><span className="evt-i"><Icon n={icon as any} size={15} /></span>
+    <span className="evt-l">{m.body} <small>{fmtTime(m.created_at)}</small></span>
+    {m.kind === 'call' && canJoin && s?.state === 'live' && <Link className="btn sm joinlink" to={'/meet/' + m.ref}><Icon n="video" size={14} /> Join</Link>}</div>
+}
 const REACT: { k: string; icon: string; label: string }[] = [{ k: 'like', icon: 'thumb', label: 'Like' }, { k: 'heart', icon: 'heart', label: 'Love' }, { k: 'done', icon: 'check', label: 'Done' }]
 
 export const kindIcon = (k: string) => k === 'channel' ? 'hash' : k === 'group' ? 'users' : 'user'
@@ -57,6 +96,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   const [info, setInfo] = useState<ChatInfo | null>(null), [msgs, setMsgs] = useState<Msg[]>([]), [err, setErr] = useState(''), [more, setMore] = useState(false)
   const [text, setText] = useState(''), [reply, setReply] = useState<Msg | null>(null), [editing, setEditing] = useState<Msg | null>(null), [busy, setBusy] = useState(false)
   const [sel, setSel] = useState<number | null>(null), [panel, setPanel] = useState(false), [loaded, setLoaded] = useState(false)
+  const [st, setSt] = useState<Record<number, CallStatus>>({}), [tab, setTab] = useState<'chat' | 'shared' | 'recap'>('chat'), [emoji, setEmoji] = useState(false), [menu, setMenu] = useState(false)
   const scroller = useRef<HTMLDivElement>(null), stick = useRef(true), prevH = useRef(0), marked = useRef(0), fileIn = useRef<HTMLInputElement>(null), ta = useRef<HTMLTextAreaElement>(null)
 
   const merge = (list: Msg[]) => setMsgs(old => { const mp = new Map(old.map(x => [x.id, x])); list.forEach(x => mp.set(x.id, x)); return [...mp.values()].sort((a, b) => a.id - b.id) })
@@ -71,7 +111,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   }, [id])
 
   useEffect(() => {
-    setInfo(null); setMsgs([]); setErr(''); setLoaded(false); setText(''); setReply(null); setEditing(null); setPanel(false); marked.current = 0; stick.current = true
+    setInfo(null); setMsgs([]); setErr(''); setLoaded(false); setText(''); setReply(null); setEditing(null); setPanel(false); setTab('chat'); setSt({}); setEmoji(false); setMenu(false); marked.current = 0; stick.current = true
     loadInfo(); poll(true)
     const t = setInterval(() => { if (!document.hidden) poll() }, 3000)
     const t2 = setInterval(() => { if (!document.hidden) loadInfo() }, 20000)
@@ -82,6 +122,19 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
     const last = msgs.length ? msgs[msgs.length - 1].id : 0
     if (info?.can_post && last > marked.current && !document.hidden) { marked.current = last; api.post(`/chats/${id}/read`).then(chatsChanged).catch(() => {}) }
   }, [msgs, info?.can_post, id])
+
+  const meetIds = useMemo(() => {
+    const ids = new Set<number>()
+    msgs.forEach(m => { if (m.ref && (m.kind === 'call' || m.kind === 'call_end' || m.kind === 'rec_saved')) ids.add(m.ref); (m.body?.match(/\/meet\/\d+/g) || []).forEach(x => ids.add(+x.slice(6))) })
+    return [...ids].sort((a, b) => a - b).join(',')
+  }, [msgs])
+  useEffect(() => {
+    if (!meetIds) return
+    let dead = false
+    const go = () => api.get<{ status: Record<number, CallStatus> }>('/meetings/status?ids=' + meetIds).then(r => { if (!dead) setSt(o => ({ ...o, ...r.status })) }).catch(() => {})
+    go(); const t = setInterval(() => { if (!document.hidden) go() }, 5000)
+    return () => { dead = true; clearInterval(t) }
+  }, [meetIds])
 
   useLayoutEffect(() => {
     const el = scroller.current; if (!el) return
@@ -136,14 +189,25 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   return <div className="cview">
     <div className="chead">
       <button className="icon-btn back-m" aria-label="Back" onClick={onBack}><Icon n="back" /></button>
-      {info.kind === 'direct' && o ? <Ava p={o} size={38} online={isOnline(o.last_seen)} /> : <GroupBadge icon={kindIcon(info.kind)} size={38} />}
+      {info.kind === 'direct' && o ? <Ava p={o} size={36} online={isOnline(o.last_seen)} /> : <GroupBadge icon={kindIcon(info.kind)} size={36} />}
       <div className="ctitle"><b>{info.kind === 'channel' && <Icon n="hash" size={15} />}{info.name}</b><small>{sub}</small></div>
-      {info.can_post && <button className="icon-btn" aria-label="Start meeting" title="Start a meeting" onClick={startMeeting}><Icon n="video" /></button>}
-      <button className={'icon-btn' + (panel ? ' on' : '')} aria-label="Details" title={info.kind === 'direct' ? 'Profile' : 'People'} onClick={() => setPanel(!panel)}><Icon n={info.kind === 'direct' ? 'user' : 'users'} /></button>
+      <nav className="ctabs">{(['chat', 'shared', 'recap'] as const).map(t => <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t === 'chat' ? 'Chat' : t === 'shared' ? 'Shared' : 'Recap'}</button>)}</nav>
+      {info.can_post && <div className="meetnow">
+        <button className="btn sm meet-b" onClick={startMeeting}><Icon n="video" size={16} /><span className="hide-s"> Meet now</span></button>
+        <button className="btn sm meet-d" aria-label="More meeting options" onClick={() => setMenu(!menu)}><Icon n="chevdown" size={14} /></button>
+        {menu && <div className="menu" onMouseLeave={() => setMenu(false)}>
+          <button onClick={() => { setMenu(false); startMeeting() }}><Icon n="video" size={16} /> Meet now</button>
+          <button onClick={() => { setMenu(false); nav('/calendar') }}><Icon n="calendar" size={16} /> Schedule a meeting</button></div>}
+      </div>}
+      <button className={'icon-btn pcount' + (panel ? ' on' : '')} aria-label="Details" title={info.kind === 'direct' ? 'Profile' : 'People'} onClick={() => setPanel(!panel)}><Icon n={info.kind === 'direct' ? 'user' : 'users'} />{info.kind !== 'direct' && <small>{info.members?.length ?? ''}</small>}</button>
     </div>
     <div className="cbody">
       <div className="cmain">
-        <div className="msgs" ref={scroller} onScroll={onScroll} onClick={() => setSel(null)}>
+        {tab === 'shared' && <div className="msgs"><div className="mcol">{msgs.filter(m => m.file && !m.deleted).length === 0 ? <div className="empty-pane small">No files have been shared in this chat.</div> :
+          msgs.filter(m => m.file && !m.deleted).reverse().map(m => <button key={m.id} className="fcard wide" onClick={() => download(m)}><Icon n="file" size={22} /><span><b>{m.file!.name}</b><small>{m.user_name} · {fmtDay(m.created_at)} · {fmtSize(m.file!.size)}</small></span><Icon n="download" size={18} /></button>)}</div></div>}
+        {tab === 'recap' && <div className="msgs"><div className="mcol">{msgs.filter(m => m.kind === 'rec_saved').length === 0 ? <div className="empty-pane small">No meeting recaps yet. Recordings saved from calls in this chat appear here.</div> :
+          msgs.filter(m => m.kind === 'rec_saved').reverse().map(m => <RecapCard key={m.id} m={m} s={m.ref ? st[m.ref] : undefined} />)}</div></div>}
+        {tab === 'chat' && <div className="msgs" ref={scroller} onScroll={onScroll} onClick={() => { setSel(null); setEmoji(false) }}><div className="mcol">
           {more && <button className="btn ghost sm older" onClick={older}>Load earlier messages</button>}
           {loaded && !msgs.length && <div className="empty-pane small">{info.can_post ? 'No messages yet. Say hello.' : 'No messages were sent before you were removed.'}</div>}
           {msgs.map((m, i) => {
@@ -152,13 +216,14 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
             const cont = !newDay && prev && prev.user_id === m.user_id && new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() < 300000
             return <div key={m.id}>
               {newDay && <div className="daysep"><span>{day}</span></div>}
+              {m.kind ? <EventRow m={m} st={st} canJoin={info.can_post} /> :
               <div className={'msg' + (mine ? ' mine' : '') + (cont ? ' cont' : '') + (sel === m.id ? ' sel' : '')} onClick={e => { e.stopPropagation(); setSel(sel === m.id ? null : m.id) }}>
                 {!mine && (cont ? <span className="ava-sp" /> : <Ava p={{ id: m.user_id, name: m.user_name, pastel_color: m.user_color }} size={34} />)}
                 <div className="bub">
                   {!cont && <div className="mh"><b>{mine ? 'You' : m.user_name}</b><span>{fmtTime(m.created_at)}</span></div>}
                   {m.deleted ? <div className="gone">This message was deleted</div> : <>
                     {m.reply && <div className="quote"><b>{m.reply.user_name}</b><span>{m.reply.text}</span></div>}
-                    {m.body && <div className="mtext"><Body text={m.body} />{!!m.edited && <em className="edited">edited</em>}</div>}
+                    {m.body && <div className="mtext"><Body text={m.body} st={st} />{!!m.edited && <em className="edited">edited</em>}</div>}
                     {m.file && (/^image\/(png|jpe?g|gif|webp)$/.test(m.file.type)
                       ? <ImageThumb m={m} />
                       : <button className="fcard" onClick={e => { e.stopPropagation(); download(m) }}><Icon n="file" size={22} /><span><b>{m.file.name}</b><small>{fmtSize(m.file.size)}</small></span><Icon n="download" size={18} /></button>)}
@@ -172,24 +237,30 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
                     {(mine || isSA(me)) && <button title="Delete" onClick={() => remove(m)}><Icon n="trash" size={15} /></button>}
                   </div>}
                 </div>
-              </div>
+              </div>}
             </div>
           })}
-        </div>
-        {!info.can_post ? <div className="removed-bar"><Icon n="lock" size={18} /><span><b>You were removed from this chat.</b> You can still read the history up to that point, but you can't send messages or get new updates.</span></div> :
+        </div></div>}
+        {tab === 'chat' && (!info.can_post ? <div className="removed-bar"><Icon n="lock" size={18} /><span><b>You were removed from this chat.</b> You can still read the history up to that point, but you can't send messages or get new updates.</span></div> :
           <div className="composer">
             {(reply || editing) && <div className="ctx"><Icon n={editing ? 'edit' : 'reply'} size={15} /><span>{editing ? 'Editing message' : <>Replying to <b>{reply!.user_name}</b>: {reply!.body || 'attachment'}</>}</span>
               <button className="icon-btn" aria-label="Cancel" onClick={() => { setReply(null); setEditing(null); setText('') }}><Icon n="x" size={16} /></button></div>}
             {sugg.length > 0 && <div className="mention-list">{sugg.map(p => <button key={p.id} onMouseDown={e => { e.preventDefault(); pick(p) }}><Ava p={p} size={26} /><span>{p.name}<small>@{p.username}</small></span></button>)}</div>}
-            <div className="cin">
+            <div className="cbox">
               <input ref={fileIn} type="file" hidden onChange={e => e.target.files?.[0] && upload(e.target.files[0])} />
-              <button className="icon-btn" aria-label="Attach file (25 MB max)" title="Attach file (25 MB max)" disabled={busy || !!editing} onClick={() => fileIn.current?.click()}><Icon n="paperclip" /></button>
               <textarea ref={ta} rows={1} value={text} placeholder={info.kind === 'channel' ? `Message #${info.name}` : 'Type a message'}
                 onChange={e => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px' }}
                 onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); send() } }} />
-              <button className="btn send" disabled={busy || !text.trim()} aria-label="Send" onClick={send}><Icon n="send" size={18} /></button>
+              <div className="ctool">
+                <button className="icon-btn" aria-label="Emoji" title="Emoji" onClick={() => setEmoji(!emoji)}><Icon n="smile" size={19} /></button>
+                <button className="icon-btn" aria-label="Attach file (25 MB max)" title="Attach file (25 MB max)" disabled={busy || !!editing} onClick={() => fileIn.current?.click()}><Icon n="paperclip" size={19} /></button>
+                <button className="icon-btn" aria-label="Start a meeting" title="Meet now" onClick={startMeeting}><Icon n="video" size={19} /></button>
+                <span className="grow" />
+                <button className="icon-btn sendi" disabled={busy || !text.trim()} aria-label="Send" onClick={send}><Icon n="send" size={20} /></button>
+              </div>
+              {emoji && <div className="emojis">{EMOJI.map(e => <button key={e} onClick={() => { setText(t => t + e); ta.current?.focus() }}>{e}</button>)}</div>}
             </div>
-          </div>}
+          </div>)}
       </div>
       {panel && <aside className="info">
         <div className="info-top"><h3>{info.kind === 'direct' ? 'Profile' : 'People'}</h3><button className="icon-btn" aria-label="Close" onClick={() => setPanel(false)}><Icon n="x" size={18} /></button></div>
@@ -221,7 +292,7 @@ function PickPeople({ me, onClose, title, onPick, multi, extra, cta }: { me: Use
 export default function ChatsPage({ me }: { me: User }) {
   const { id } = useParams(), nav = useNavigate()
   const [chats, setChats] = useState<ChatItem[]>([]), [term, setTerm] = useState(''), [hits, setHits] = useState<any[]>([]), [modal, setModal] = useState<'' | 'dm' | 'group'>(''), [gname, setGname] = useState(''), [err, setErr] = useState('')
-  const load = useCallback(() => api.get<{ chats: ChatItem[] }>('/chats').then(r => setChats(r.chats.filter(c => c.kind !== 'channel'))).catch(() => {}), [])
+  const load = useCallback(() => api.get<{ chats: ChatItem[] }>('/chats').then(r => setChats(r.chats)).catch(() => {}), [])
   useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) load() }, 5000); window.addEventListener('chats-changed', load); return () => { clearInterval(t); window.removeEventListener('chats-changed', load) } }, [load])
   useEffect(() => { document.body.classList.toggle('in-thread', !!id); return () => document.body.classList.remove('in-thread') }, [id])
   useEffect(() => {
@@ -229,7 +300,22 @@ export default function ChatsPage({ me }: { me: User }) {
     const t = setTimeout(() => api.get<{ messages: any[] }>('/search?' + qs({ term })).then(r => setHits(r.messages)).catch(() => {}), 300)
     return () => clearTimeout(t)
   }, [term])
-  const list = chats.filter(c => c.name.toLowerCase().includes(term.toLowerCase()))
+  const [pill, setPill] = useState<'all' | 'unread' | 'chats' | 'channels'>('all'), [shut, setShut] = useState<Record<string, boolean>>({})
+  const base = chats.filter(c => c.name.toLowerCase().includes(term.toLowerCase()) && (pill !== 'unread' || c.unread > 0))
+  const dms = pill === 'channels' ? [] : base.filter(c => c.kind !== 'channel'), chans = pill === 'chats' ? [] : base.filter(c => c.kind === 'channel')
+  const list = [...dms, ...chans], unreadAll = chats.reduce((a, c) => a + (c.unread || 0), 0)
+  const row = (c: ChatItem) => c.kind === 'channel'
+    ? <button key={c.id} className={'lrow' + (c.unread ? ' unread' : '')} onClick={() => nav(`/teams?chat=${c.id}`)}>
+        <GroupBadge icon="hash" size={36} /><span className="lt"><b>{c.name}<small>{c.last ? shortAgo(c.last.at) : ''}</small></b><span className="snip">{c.last ? c.last.by.split(' ')[0] + ': ' + c.last.text : c.description || 'Channel'}</span></span>
+        {c.unread > 0 && <em className="ubadge">{c.unread > 99 ? '99+' : c.unread}</em>}</button>
+    : <button key={c.id} className={'lrow' + (String(c.id) === id ? ' sel' : '') + (c.unread ? ' unread' : '')} onClick={() => nav('/chat/' + c.id)}>
+        {c.other ? <Ava p={c.other as any} size={36} online={isOnline((c.other as any).last_seen)} /> : <GroupBadge icon="users" size={36} />}
+        <span className="lt"><b>{c.name}{c.removed ? <Icon n="lock" size={13} /> : null}<small>{c.last ? shortAgo(c.last.at) : ''}</small></b>
+          <span className="snip">{c.removed ? 'You were removed from this chat' : c.last ? (c.last.mine ? 'You: ' : c.kind === 'group' ? c.last.by.split(' ')[0] + ': ' : '') + c.last.text : (c.other as any)?.title || 'No messages yet'}</span></span>
+        {c.unread > 0 && <em className="ubadge">{c.unread > 99 ? '99+' : c.unread}</em>}</button>
+  const sec = (k: string, label: string, items: ChatItem[]) => items.length > 0 && <div key={k}>
+    <button className="lsec-h" onClick={() => setShut(o => ({ ...o, [k]: !o[k] }))}><Icon n={shut[k] ? 'chevron' : 'chevdown'} size={14} /> {label} <small>{items.length}</small></button>
+    {!shut[k] && items.map(row)}</div>
   const startDm = async (ids: number[]) => { try { const r = await api.post<{ id: number }>('/direct', { user_id: ids[0] }); setModal(''); load(); nav('/chat/' + r.id) } catch (e: any) { toast(e.message) } }
   const mkGroup = async (ids: number[]) => { setErr(''); try { const r = await api.post<{ id: number }>('/groups', { name: gname, member_ids: ids }); setModal(''); setGname(''); load(); nav('/chat/' + r.id); toast('Group created') } catch (e: any) { setErr(e.message) } }
 
@@ -239,14 +325,12 @@ export default function ChatsPage({ me }: { me: User }) {
         {isSA(me) && <button className="icon-btn" title="New group chat" aria-label="New group chat" onClick={() => { setErr(''); setModal('group') }}><Icon n="users" /></button>}
         <button className="icon-btn" title="New chat" aria-label="New chat" onClick={() => setModal('dm')}><Icon n="edit" /></button></div></div>
       <div className="lsearch"><Icon n="search" size={16} /><input type="search" placeholder="Search chats and messages" value={term} onChange={e => setTerm(e.target.value)} /></div>
+      <div className="pills">{([['all', 'All'], ['unread', `Unread${unreadAll ? ' (' + unreadAll + ')' : ''}`], ['chats', 'Chats'], ['channels', 'Channels']] as const).map(([k, l]) => <button key={k} className={pill === k ? 'on' : ''} onClick={() => setPill(k)}>{l}</button>)}</div>
       <div className="llist">
         {term.trim().length >= 2 && hits.length > 0 && <><div className="lsec">Messages</div>{hits.map(h => <button key={'h' + h.id} className="lrow" onClick={() => { setTerm(''); nav(h.chat_kind === 'channel' ? `/teams?chat=${h.chat_id}` : `/chat/${h.chat_id}`) }}>
           <GroupBadge icon="search" /><span className="lt"><b>{h.chat_name} <small>{shortAgo(h.created_at)}</small></b><span className="snip">{h.user_name}: {h.body || h.file?.name}</span></span></button>)}<div className="lsec">Chats</div></>}
-        {list.map(c => <button key={c.id} className={'lrow' + (String(c.id) === id ? ' sel' : '') + (c.unread ? ' unread' : '')} onClick={() => nav('/chat/' + c.id)}>
-          {c.other ? <Ava p={c.other as any} size={40} online={isOnline((c.other as any).last_seen)} /> : <GroupBadge icon="users" />}
-          <span className="lt"><b>{c.name}{c.removed ? <Icon n="lock" size={13} /> : null}<small>{c.last ? shortAgo(c.last.at) : ''}</small></b>
-            <span className="snip">{c.removed ? 'You were removed from this chat' : c.last ? (c.last.mine ? 'You: ' : c.kind === 'group' ? c.last.by.split(' ')[0] + ': ' : '') + c.last.text : (c.other as any)?.title || 'No messages yet'}</span></span>
-          {c.unread > 0 && <em className="ubadge">{c.unread > 99 ? '99+' : c.unread}</em>}</button>)}
+        {sec('chats', 'Chats', dms)}
+        {sec('chans', 'Teams and channels', chans)}
         {!list.length && term.trim().length < 2 && <div className="empty">No chats yet.<br />Use the pencil to start a conversation.</div>}
       </div>
     </section>

@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 2.2
+- Call lifecycle fixed: a call now has live / ended states. Starting a call posts a "Call started" event; when everyone leaves it posts "Call ended 41m 6s" (or "Missed call" if nobody joined within 90 s). Join buttons appear only while the call is live, so ended calls no longer show "Join meeting". Old `/meet/N` links in history are resolved the same way. New `GET /api/meetings/status?ids=`.
+- Teams-style chat: dark theme by default, header with Chat / Shared / Recap tabs, "Meet now" with a dropdown (Meet now, Schedule a meeting), people count, centred message column, event rows (call started/ended, recording started/stopped/saved, group renamed, people added/removed), recap card with "View recap", composer with emoji / attach / meet toolbar, list filters (All, Unread, Chats, Channels) and collapsible Chats and Teams-and-channels sections.
+- Desktop 1.1.2 published to the auto-update feed.
+
 ## 2.1
 - Desktop 1.1.0: auto-update from the server (/updates, electron-updater), native popups for new messages and notifications, Teams-style incoming-call toast with Join/Decline. Backend: /api/notify/feed, /updates/{file}. To release an update: bump desktop/package.json version, `npm run dist`, upload dist/latest.yml + installer + blockmap to backend/data/updates.
 - My profile: click your avatar (rail) or More > My profile to change your photo, name, job title and phone. Photos show everywhere (chat, teams, calendar, meetings). Backend: backend/userprofile.py, users.phone and users.photo.

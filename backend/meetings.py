@@ -57,7 +57,7 @@ def _meeting(mid: int) -> dict:
     mt = q1("SELECT * FROM meetings WHERE id=:i", i=mid)
     if not mt:
         raise HTTPException(404, "Meeting not found")
-    for k in ("start_at", "end_at", "repeat_until"):
+    for k in ("start_at", "end_at", "repeat_until", "call_started_at", "ended_at"):
         mt[k] = _d(mt[k])
     return mt
 
@@ -251,6 +251,54 @@ def _post_to_chat(chat_id: int, u: dict, body: str):
         chat._post(c, u, body)
 
 
+def _event(mt: dict, kind: str, body: str, actor_id: Optional[int] = None):
+    if not mt["chat_id"]:
+        return
+    import chat
+    actor = q1("SELECT id,name FROM users WHERE id=:i", i=actor_id or mt["organizer_id"])
+    if actor:
+        chat.event(mt["chat_id"], actor, kind, body, ref=mt["id"])
+
+
+def _dur(sec: int) -> str:
+    sec = max(0, int(sec))
+    h, r = divmod(sec, 3600)
+    mi, se = divmod(r, 60)
+    return f"{h}h {mi}m {se}s" if h else (f"{mi}m {se}s" if mi else f"{se}s")
+
+
+def _end_call(mid: int):
+    """Close the live call once, and tell the chat how it went."""
+    now = datetime.utcnow().replace(microsecond=0)
+    r = x("UPDATE meetings SET ended_at=:n, recording_by=NULL WHERE id=:m AND ended_at IS NULL AND call_started_at IS NOT NULL", n=now, m=mid)
+    if not r.rowcount:
+        return
+    mt = _meeting(mid)
+    if mt["had_joined"]:
+        _event(mt, "call_end", f"Call ended {_dur((now - mt['call_started_at']).total_seconds())}")
+    else:
+        _event(mt, "call_end", "Missed call")
+
+
+@router.get("/api/meetings/status")
+def status(ids: str = "", u: dict = Depends(m.signed_in)):
+    out = {}
+    for i in [int(t) for t in ids.split(",") if t.strip().isdigit()][:60]:
+        try:
+            mt = _meeting(i)
+        except HTTPException:
+            continue
+        if not _can_see(mt, u):
+            continue
+        live = _live_count(i)
+        state = "cancelled" if mt["cancelled"] else "live" if (live or (mt["call_started_at"] and not mt["ended_at"])) else "ended" if mt["ended_at"] else "scheduled"
+        recs = q("SELECT id,seconds,size FROM recordings WHERE meeting_id=:m ORDER BY id", m=i)
+        out[i] = m.clean_deep({"state": state, "title": mt["title"], "start_at": mt["call_started_at"] or mt["start_at"], "end_at": mt["ended_at"],
+                               "seconds": int((mt["ended_at"] - mt["call_started_at"]).total_seconds()) if mt["ended_at"] and mt["call_started_at"] else 0,
+                               "live": live, "recordings": recs})
+    return {"status": out}
+
+
 @router.get("/api/meetings")
 def list_meetings(frm: Optional[str] = Query(None, alias="from"), to: Optional[str] = None, u: dict = Depends(m.signed_in)):
     lo = _parse(frm, "From") if frm else datetime.utcnow() - timedelta(days=1)
@@ -319,12 +367,13 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
     now = datetime.utcnow().replace(microsecond=0)
     title = name or f"Meeting with {u['name']}"
     mid = insert(db.meetings, title=title, start_at=now, end_at=now + timedelta(hours=1), organizer_id=u["id"],
-                 chat_id=b.chat_id or None, recurrence="none", cancelled=0, reminded=1)
+                 chat_id=b.chat_id or None, recurrence="none", cancelled=0, reminded=1, call_started_at=now, had_joined=0)
     for i in ids:
         insert(db.meeting_attendees, meeting_id=mid, user_id=i, response="pending")
         _notify(i, mid, f"{u['name']} started a meeting: {title}. Join now")
     if b.chat_id:
-        _post_to_chat(b.chat_id, u, f"Meeting started: {title}\n/meet/{mid}")
+        import chat
+        chat.event(b.chat_id, u, "call", "Call started", ref=mid)
     return {"meeting": _shape(_meeting(mid), u)}
 
 
@@ -417,6 +466,12 @@ def join(mid: int, u: dict = Depends(m.signed_in)):
         raise HTTPException(400, "This meeting was cancelled")
     now = datetime.utcnow()
     sid = secrets.token_hex(8)
+    if not _live_count(mid):                       # first one in: a new call begins (or the first call is joined)
+        if mt["ended_at"] or not mt["call_started_at"]:
+            x("UPDATE meetings SET call_started_at=:n, ended_at=NULL, had_joined=1 WHERE id=:m", n=now.replace(microsecond=0), m=mid)
+            _event(_meeting(mid), "call", "Call started", u["id"])
+        else:
+            x("UPDATE meetings SET had_joined=1 WHERE id=:m", m=mid)
     x("DELETE FROM meeting_presence WHERE meeting_id=:m AND user_id=:u", m=mid, u=u["id"])
     insert(db.meeting_presence, meeting_id=mid, user_id=u["id"], sid=sid, joined_at=now, last_seen=now)
     if q1("SELECT id FROM meeting_attendees WHERE meeting_id=:m AND user_id=:u AND response='pending'", m=mid, u=u["id"]):
@@ -434,6 +489,7 @@ def leave(mid: int, u: dict = Depends(m.signed_in)):
     x("UPDATE meetings SET recording_by=NULL WHERE id=:m AND recording_by=:u", m=mid, u=u["id"])
     if not _live_count(mid):
         x("DELETE FROM meeting_signals WHERE meeting_id=:m", m=mid)
+        _end_call(mid)
     return {"ok": True}
 
 
@@ -512,8 +568,10 @@ def recording_flag(mid: int, b: RecIn, u: dict = Depends(m.signed_in)):
             raise HTTPException(409, f"{who} is already recording this meeting")
         x("UPDATE meetings SET recording_by=:u WHERE id=:m", u=u["id"], m=mid)
         db.audit(u["id"], "meeting_record_start", details=f"{mt['title']} ({mid})")
+        _event(mt, "rec", f"{u['name']} started recording.", u["id"])
     elif cur == u["id"] or u["role"] == "superadmin" or mt["organizer_id"] == u["id"]:
         x("UPDATE meetings SET recording_by=NULL WHERE id=:m", m=mid)
+        _event(mt, "rec", "Recording stopped.", u["id"])
     return {"ok": True}
 
 
@@ -537,6 +595,7 @@ async def upload_recording(mid: int, file: UploadFile = File(...), seconds: int 
     ctype = "video/mp4" if (file.content_type or "").startswith("video/mp4") else "video/webm"
     rid = insert(db.recordings, meeting_id=mid, user_id=u["id"], file_key=key, file_type=ctype, size=size, seconds=max(0, seconds))
     db.audit(u["id"], "meeting_record_save", details=f"meeting {mid}, {size // 1024} KB")
+    _event(_meeting(mid), "rec_saved", f"Recording has been saved ({_dur(seconds)})", u["id"])
     return {"id": rid}
 
 
@@ -601,10 +660,21 @@ def _remind_once():
             _notify(i, mt["id"], f"{mt['title']} starts at {_label(nxt)}")
 
 
+def _sweep_calls():
+    """Close calls whose last person vanished (closed the tab) or that nobody ever answered."""
+    cut = datetime.utcnow() - timedelta(seconds=90)
+    for r in q("SELECT id,call_started_at,had_joined FROM meetings WHERE call_started_at IS NOT NULL AND ended_at IS NULL"):
+        if _live_count(r["id"]):
+            continue
+        if r["had_joined"] or _d(r["call_started_at"]) < cut:
+            _end_call(r["id"])
+
+
 def _remind_loop():
     while True:
         try:
             _remind_once()
+            _sweep_calls()
         except Exception as e:                      # a bad row must never stop the reminders
             print("reminder failed:", e)
         time.sleep(30)
