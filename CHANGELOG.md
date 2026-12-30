@@ -1,5 +1,8 @@
 ﻿# Changelog
 
+## Desktop 1.3.2 - Update check on focus
+- The desktop app also checks for a new version whenever its window is brought forward (at most every 5 minutes), so the Updates button shows the amber dot sooner. Also serves as the end-to-end test of the in-app Update now flow.
+
 ## Desktop 1.3.1 - Updates inside the app
 - New **Updates** button in the app's left rail (desktop only). It checks the server, shows "You are up to date" or "Version X is available" (with an amber dot on the button), and **Update now** downloads with a progress bar and restarts the app. No more pop-up dialogs; tray "Check for updates" opens the app on the same panel.
 - Fix: the 5-minute watchdog task was never created (the login-item check ignored the `--hidden` argument), so a killed app was not relaunched. Fixed; the tray "Start with Windows" tick is now correct too.

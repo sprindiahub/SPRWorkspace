@@ -72,6 +72,7 @@ ipcMain.handle('upd:install', () => { if (upd.state === 'available') { setUpd({ 
 
 app.whenReady().then(() => {
   create()
+  let lastChk = Date.now(); win && win.on('focus', () => { if (Date.now() - lastChk > 5 * 60 * 1000 && upd.state !== 'downloading') { lastChk = Date.now(); checkUpdate(false) } })
   setTimeout(() => checkUpdate(false), 10000); setInterval(() => checkUpdate(false), 30 * 60 * 1000)
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 16, height: 16 }))
   tray.setToolTip('SPR Workspace'); tray.setContextMenu(menu()); tray.on('click', show)
