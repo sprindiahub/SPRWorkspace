@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## Desktop 1.3.1 - Updates inside the app
+- New **Updates** button in the app's left rail (desktop only). It checks the server, shows "You are up to date" or "Version X is available" (with an amber dot on the button), and **Update now** downloads with a progress bar and restarts the app. No more pop-up dialogs; tray "Check for updates" opens the app on the same panel.
+- Fix: the 5-minute watchdog task was never created (the login-item check ignored the `--hidden` argument), so a killed app was not relaunched. Fixed; the tray "Start with Windows" tick is now correct too.
+
 ## 2.6.2 - Popups for desktop 1.2.x again
 - Desktop 1.2.x relies on the open window to show call and message popups; web 2.6 had removed that, so un-updated desktops got no ring or notification. The window now keeps toasting for any desktop without the 1.3 background poller. Desktop 1.3.0 is unaffected.
 

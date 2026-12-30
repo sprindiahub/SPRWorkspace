@@ -16,6 +16,7 @@ import CalendarPage from './pages/Calendar'
 import MeetingRoom from './pages/MeetingRoom'
 import IncomingCall from './IncomingCall'
 import Prefs, { statusColor, pushPrefs } from './Prefs'
+import { UpdateButton, UpdatePanel, useUpdate } from './Updater'
 import { enablePush } from './push'
 import './styles.css'
 
@@ -87,7 +88,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
     d.badge(n, icon)
   }, [unread, chatUnread])
   const [status, setStatus] = useState<string>((user as any).status || 'available')
-  const [showPrefs, setShowPrefs] = useState(false)
+  const [showPrefs, setShowPrefs] = useState(false), [showUpd, setShowUpd] = useState(false), upd = useUpdate()
   const [pushState, setPushState] = useState<string>('')
   useEffect(() => { if (!(window as any).sprDesktop) enablePush(false).then(setPushState) }, [])
   const turnOn = async () => setPushState(await enablePush(true))
@@ -113,8 +114,10 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
       <button className="ri" title="Sign out" onClick={out}><Icon n="logout" size={20} />Sign out</button>
       <button className="ri" title="Status and sounds" onClick={() => setShowPrefs(true)}><span className="st-dot" style={{ background: statusColor(status) }} /><Icon n="bell" size={20} />Status</button>
+      <UpdateButton u={upd} onOpen={() => setShowUpd(true)} />
       <button className="ri" title="My profile" onClick={() => setProf(true)} style={{ marginTop: 6 }}><Ava p={user} size={40} /></button>
     </aside>
+    {showUpd && upd && <UpdatePanel u={upd} onClose={() => setShowUpd(false)} />}
     {showPrefs && <Prefs status={status} onStatus={setStatus} onClose={() => setShowPrefs(false)} />}
     {prof && <Profile user={user} onUser={onUser} onClose={() => setProf(false)} />}
     {pushState === 'off' && <div className="pushbar"><Icon n="bell" size={18} /><span>Get a ring for calls and an alert for messages, even when the app is closed.</span><button className="btn sm" onClick={turnOn}>Turn on</button><button className="icon-btn" aria-label="Dismiss" onClick={() => setPushState('dismissed')}><Icon n="x" size={16} /></button></div>}

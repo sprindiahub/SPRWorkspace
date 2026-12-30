@@ -35,12 +35,12 @@ function create() {
 }
 
 function menu() {
-  const login = app.getLoginItemSettings().openAtLogin
+  const login = app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin
   return Menu.buildFromTemplate([
     { label: 'Open SPR Workspace', click: show },
     { type: 'separator' },
     { label: 'Start with Windows (keeps call and message alerts on)', type: 'checkbox', checked: login, click: i => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); watchdog(i.checked) } },
-    { label: `Check for updates (v${app.getVersion()})`, click: () => checkUpdate(true) },
+    { label: `Check for updates (v${app.getVersion()})`, click: () => { show(); checkUpdate(true) } },
     { label: 'Server address...', click: () => { show(); win.loadURL(serverUrl()) } },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit() } }
@@ -51,27 +51,24 @@ function menu() {
 let manual = false
 function checkUpdate(byUser) {
   manual = !!byUser
-  if (!app.isPackaged) { if (byUser) dialog.showMessageBox({ message: 'Updates work in the installed app only.' }); return }
+  if (!app.isPackaged) { setUpd({ state: 'error' }); return }
   autoUpdater.setFeedURL({ provider: 'generic', url: serverUrl().replace(/\/$/, '') + '/updates' })
-  autoUpdater.checkForUpdates().catch(() => { if (byUser) dialog.showMessageBox({ message: 'Could not reach the update server.' }) })
+  autoUpdater.checkForUpdates().catch(() => setUpd({ state: 'error' }))
 }
 autoUpdater.autoDownload = false
 autoUpdater.autoInstallOnAppQuit = true
-let prompting = false, downloading = false
-autoUpdater.on('update-not-available', () => { if (manual) dialog.showMessageBox({ message: `You have the latest version (v${app.getVersion()}).` }) })
-// 1. New version found: pop up inside the app and let the user choose.
-autoUpdater.on('update-available', info => {
-  if (prompting || downloading) return; prompting = true
-  show()
-  new Notification({ title: 'SPR Workspace update available', body: `Version ${info.version} is ready to install.` }).on('click', show).show()
-  dialog.showMessageBox(win, { type: 'info', buttons: ['Update now', 'Later'], defaultId: 0, cancelId: 1, title: 'Update available',
-    message: `SPR Workspace ${info.version} is available`, detail: `You have v${app.getVersion()}. Click "Update now" to download and install it. The app restarts by itself when done.` })
-    .then(r => { prompting = false; if (r.response === 0) { downloading = true; if (win) win.setProgressBar(2); autoUpdater.downloadUpdate().catch(() => { downloading = false; if (win) win.setProgressBar(-1); dialog.showMessageBox({ message: 'Update download failed. Try again from the tray menu.' }) }) } })
-})
-// 2. Show progress on the taskbar and window title.
-autoUpdater.on('download-progress', p => { if (win) { win.setProgressBar(p.percent / 100); win.setTitle(`SPR Workspace - updating ${Math.round(p.percent)}%`) } })
-// 3. Downloaded: install and relaunch immediately.
-autoUpdater.on('update-downloaded', () => { if (win) win.setProgressBar(-1); quitting = true; setImmediate(() => autoUpdater.quitAndInstall(false, true)) })
+// Update state lives in the app window (Updates button): no pop-up dialogs. The renderer asks, we answer and push changes.
+let upd = { state: 'idle', version: '', percent: 0, current: app.getVersion() }
+const setUpd = o => { upd = Object.assign({}, upd, o); try { win && !win.isDestroyed() && win.webContents.send('upd', upd) } catch {} }
+autoUpdater.on('checking-for-update', () => setUpd({ state: 'checking' }))
+autoUpdater.on('update-not-available', () => setUpd({ state: 'latest' }))
+autoUpdater.on('update-available', info => setUpd({ state: 'available', version: info.version }))
+autoUpdater.on('download-progress', p => { setUpd({ state: 'downloading', percent: Math.round(p.percent) }); if (win) win.setProgressBar(p.percent / 100) })
+autoUpdater.on('error', () => { if (upd.state === 'checking' || upd.state === 'downloading') setUpd({ state: 'error' }) })
+autoUpdater.on('update-downloaded', () => { if (win) win.setProgressBar(-1); setUpd({ state: 'installing' }); quitting = true; setTimeout(() => autoUpdater.quitAndInstall(false, true), 800) })
+ipcMain.handle('upd:get', () => upd)
+ipcMain.handle('upd:check', () => { checkUpdate(true); return upd })
+ipcMain.handle('upd:install', () => { if (upd.state === 'available') { setUpd({ state: 'downloading', percent: 0 }); autoUpdater.downloadUpdate().catch(() => setUpd({ state: 'error' })) } return upd })
 
 app.whenReady().then(() => {
   create()
@@ -93,7 +90,7 @@ function watchdog(on) {
 function firstRun() {
   const c = readCfg()
   if (!c.autostartSet) { app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] }); c.autostartSet = true; writeCfg(c) }
-  if (app.getLoginItemSettings().openAtLogin) watchdog(true)      // re-assert every start so an update never loses it
+  if (app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin) watchdog(true)      // re-assert every start so an update never loses it
   tray && tray.setContextMenu(menu())
 }
 process.on('uncaughtException', () => { try { app.relaunch({ args: ['--hidden'] }) } catch {} ; quitting = true; app.exit(1) })
