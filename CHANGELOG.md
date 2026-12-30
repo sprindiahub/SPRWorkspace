@@ -1,5 +1,8 @@
 ﻿# Changelog
 
+## Desktop 1.3.4
+- Fix: 1.3.3 crashed on start ("Session can only be received when app is ready"). The screen-share handler is now set up after the app is ready.
+
 ## Web 2.7 / Desktop 1.3.3
 - Calls: the person who answers now sends and receives video and audio (the answering side's tracks were never attached to the negotiated connection).
 - Calls behave like phone calls: with two people, whoever hangs up ends it for both; with three or more the rest carry on until one person is left. Meetings are unchanged.

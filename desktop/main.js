@@ -79,7 +79,7 @@ ipcMain.handle('screen:sources', async () => {
   }).sort((a, b) => (b.screen - a.screen) || a.name.localeCompare(b.name, undefined, { numeric: true }))
 })
 ipcMain.handle('screen:pick', (_e, id, audio) => { pendingShare = { id, audio: !!audio }; setTimeout(() => { pendingShare = null }, 15000); return true })
-session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
+const installShareHandler = () => session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
   const p = pendingShare; pendingShare = null
   if (!p) return cb({})
   desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } }).then(list => {
@@ -94,6 +94,7 @@ ipcMain.handle('upd:check', () => { checkUpdate(true); return upd })
 ipcMain.handle('upd:install', () => { if (upd.state === 'available') { setUpd({ state: 'downloading', percent: 0 }); autoUpdater.downloadUpdate().catch(() => setUpd({ state: 'error' })) } return upd })
 
 app.whenReady().then(() => {
+  installShareHandler()
   create()
   let lastChk = Date.now(); win && win.on('focus', () => { if (Date.now() - lastChk > 5 * 60 * 1000 && upd.state !== 'downloading') { lastChk = Date.now(); checkUpdate(false) } })
   setTimeout(() => checkUpdate(false), 10000); setInterval(() => checkUpdate(false), 30 * 60 * 1000)
