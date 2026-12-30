@@ -557,3 +557,7 @@ body.in-room .tabbar,body.in-room .appbar,body.in-room .rail{display:none!import
 .pf-tone.on{background:var(--gold,#c9a227);color:#2a1020;border-color:transparent;font-weight:600}
 .pf-sw{flex-direction:row!important;align-items:center;gap:10px!important}
 .icon-btn{position:relative}.mute-tag{position:absolute;right:-2px;bottom:-2px;font-size:9px;background:#c4314b;color:#fff;border-radius:6px;padding:0 3px;line-height:13px}
+.calling .lobby-card{min-width:min(360px,92vw);padding:36px 28px}
+.call-ava{border-radius:50%;display:inline-block;padding:6px}
+.call-ava.pulse{animation:cpulse 1.6s ease-out infinite}
+@keyframes cpulse{0%{box-shadow:0 0 0 0 rgba(201,162,39,.55)}100%{box-shadow:0 0 0 34px rgba(201,162,39,0)}}

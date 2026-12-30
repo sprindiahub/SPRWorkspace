@@ -178,7 +178,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   const pick = (u: Person) => setText(t => t.replace(/@([A-Za-z0-9._-]*)$/, '@' + u.username + ' '))
 
   const nav = useNavigate()
-  const startMeeting = async (audio = false) => { try { const r = await api.post<{ meeting: { id: number } }>('/meetings/instant', { chat_id: info!.id, audio }); nav('/meet/' + r.meeting.id + (audio ? '?audio=1' : '')) } catch (e: any) { toast(e.message) } }
+  const startMeeting = async (audio = false) => { try { const r = await api.post<{ meeting: { id: number } }>('/meetings/instant', { chat_id: info!.id, audio }); nav('/meet/' + r.meeting.id + '?call=1&join=1&to=' + encodeURIComponent((info!.other as any)?.name || info!.name || '') + (audio ? '&audio=1' : '')) } catch (e: any) { toast(e.message) } }
 
   if (err && !info) return <div className="empty-pane"><Icon n="lock" size={34} />{err}</div>
   if (!info) return <div className="empty-pane">Loading…</div>

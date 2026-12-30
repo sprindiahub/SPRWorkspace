@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, auth, fmtClock, fmtDur, Meeting, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, toast } from '../ui'
+import { startRing, stopRing } from '../ring'
 
 type Part = { id: number; sid: string; joined_at: string; name: string; pastel_color: string; title?: string | null }
 type Sig = { id: number; from_user: number; sid: string; kind: 'offer' | 'answer' | 'ice'; payload: string }
@@ -25,6 +26,8 @@ export default function MeetingRoom({ me }: { me: User }) {
   const [side, setSide] = useState<'' | 'chat' | 'people'>(''), [msgs, setMsgs] = useState<RMsg[]>([]), [text, setText] = useState(''), [unread, setUnread] = useState(0)
   const [recBy, setRecBy] = useState<number | null>(null), [recName, setRecName] = useState<string | null>(null), [recording, setRecording] = useState(false), [saving, setSaving] = useState(false)
   const [secs, setSecs] = useState(0)
+  const isCall = new URLSearchParams(location.search).get('call') === '1', callTo = new URLSearchParams(location.search).get('to') || 'them'
+  const [answered, setAnswered] = useState(false), [noAnswer, setNoAnswer] = useState(false)
 
   const local = useRef<MediaStream | null>(null), camTrack = useRef<MediaStreamTrack | null>(null), screenTrack = useRef<MediaStreamTrack | null>(null)
   const peers = useRef(new Map<string, Peer>()), cursor = useRef({ sig: 0, msg: 0 }), mySid = useRef(''), ice = useRef<RTCIceServer[]>([])
@@ -155,7 +158,7 @@ export default function MeetingRoom({ me }: { me: User }) {
     peers.current.forEach((_, k) => drop(k))
     local.current?.getTracks().forEach(t => t.stop()); screenTrack.current?.stop()
     await api.post(`/meetings/${mid}/leave`).catch(() => {})
-    nav('/calendar')
+    nav(isCall ? -1 as any : '/calendar')
   }
   useEffect(() => {
     const bye = () => { if (alive.current) fetch(`/api/meetings/${mid}/leave`, { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + auth.token() } }).catch(() => {}) }
@@ -245,6 +248,20 @@ export default function MeetingRoom({ me }: { me: User }) {
   const closeSide = () => setSide('')
   const openSide = (s: 'chat' | 'people') => { setSide(side === s ? '' : s); if (s === 'chat') setUnread(0) }
 
+  const calling = isCall && !answered
+  useEffect(() => { if (isCall && tiles.length > 1) setAnswered(true) }, [tiles.length])
+  useEffect(() => {
+    if (!calling || noAnswer || err) { stopRing(); return }
+    startRing(); const t = setTimeout(() => { stopRing(); setNoAnswer(true) }, 45000)
+    return () => { clearTimeout(t); stopRing() }
+  }, [calling, noAnswer, err])
+  if (calling) return <div className="room lobby calling"><div className="lobby-card" style={{ textAlign: 'center', alignItems: 'center' }}>
+    <div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo, pastel_color: '#7a2a55' } as any} size={96} /></div>
+    <h2 style={{ margin: '14px 0 4px' }}>{callTo}</h2>
+    <p className="muted">{noAnswer ? 'No answer' : media === 'idle' ? 'Starting the call…' : 'Calling…'}</p>
+    <div className="row" style={{ justifyContent: 'center', gap: 12, marginTop: 18 }}>
+      <button className="rbtn end" aria-label={noAnswer ? 'Close' : 'Cancel call'} title={noAnswer ? 'Close' : 'Cancel call'} onClick={leave}><Icon n="hangup" /></button></div>
+  </div></div>
   if (err) return <div className="room lobby"><div className="lobby-card"><h2>Meeting</h2><p className="muted">{err}</p><button className="btn" onClick={() => nav('/calendar')}>Back to calendar</button></div></div>
 
   if (phase === 'lobby') return <div className="room lobby"><div className="lobby-card">

@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 2.6.1 - Calls start like Teams
+- Placing a call no longer opens the meeting lobby with "Join now". The caller goes straight to a "Calling <name>…" screen with a ringback tone and a pulsing avatar; the other person is rung at once and the call connects the moment they accept. Cancel hangs up; after 45 s it shows "No answer".
+- Hanging up a call returns to the chat instead of the calendar. Applies to web, phone and desktop (the desktop app loads the server UI, so no reinstall).
+
 ## 2.6 / Desktop 1.3.0 - Teams-style background alerts and controls
 - **Alerts with the window closed:** the desktop app now polls for calls and messages itself (sign-in kept encrypted with Windows safeStorage), so the ring and popups arrive within ~3 s even if the window was never opened.
 - **Always running:** "Start with Windows" is switched on automatically (hidden in the tray), plus a 5-minute watchdog task that relaunches the app if it is killed, and crash recovery. Quit from the tray stops it (same as Teams).
