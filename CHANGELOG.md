@@ -1,5 +1,8 @@
 ﻿# Changelog
 
+## 2.6.2 - Popups for desktop 1.2.x again
+- Desktop 1.2.x relies on the open window to show call and message popups; web 2.6 had removed that, so un-updated desktops got no ring or notification. The window now keeps toasting for any desktop without the 1.3 background poller. Desktop 1.3.0 is unaffected.
+
 ## 2.6.1 - Calls start like Teams
 - Placing a call no longer opens the meeting lobby with "Join now". The caller goes straight to a "Calling <name>…" screen with a ringback tone and a pulsing avatar; the other person is rung at once and the call connects the moment they accept. Cancel hangs up; after 45 s it shows "No answer".
 - Hanging up a call returns to the chat instead of the calendar. Applies to web, phone and desktop (the desktop app loads the server UI, so no reinstall).

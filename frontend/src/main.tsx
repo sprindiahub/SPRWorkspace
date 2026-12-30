@@ -69,8 +69,16 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   // Here we only hand it the sign-in, our sound choices and the unread badge for the taskbar.
   useEffect(() => {
     const d = (window as any).sprDesktop; if (!d) return
-    d.auth?.(auth.token() || ''); pushPrefs()
     d.onOpen?.((p: string) => nav(p))
+    if (d.auth) { d.auth(auth.token() || ''); pushPrefs(); return }
+    // Desktop 1.2.x has no background poller of its own: keep toasting from this window until it is updated to 1.3.
+    d.onReply?.((chatId: number, text: string) => { api.post(`/chats/${chatId}/messages`, { body: text }).catch(() => {}) })
+    let msg = -1, note = -1, call = -1, live = true
+    const tick = () => api.get<{ msg: number; note: number; call: number; calls: { id: number; who: string; title: string; path: string; audio?: boolean }[]; items: { title: string; body: string; path: string; chat_id?: number }[] }>(`/notify/feed?msg=${msg}&note=${note}&call=${call}`).then(r => {
+      if (!live) return
+      r.items.forEach(i => d.notify(i.title, i.body, i.path, i.chat_id)); r.calls.forEach(c => d.ring(c.id, c.who, c.title, c.path, c.audio)); msg = r.msg; note = r.note; call = r.call
+    }).catch(() => {})
+    tick(); const t = setInterval(tick, 3000); return () => { live = false; clearInterval(t) }
   }, [])
   useEffect(() => {
     const d = (window as any).sprDesktop; if (!d) return
