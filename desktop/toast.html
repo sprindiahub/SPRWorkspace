@@ -20,15 +20,21 @@
 const st=document.getElementById('st'),cards=new Map();let ac=null,ringT=null
 const ini=n=>String(n||'?').split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase()
 function size(){requestAnimationFrame(()=>window.toast.size(st.offsetHeight))}
-function tone(){ // two-burst phone ring
-  try{ac=ac||new AudioContext();const t=ac.currentTime
-  for(const o of [0,.45]){const g=ac.createGain();g.gain.setValueAtTime(0,t+o);g.gain.linearRampToValueAtTime(.22,t+o+.03);g.gain.setValueAtTime(.22,t+o+.33);g.gain.linearRampToValueAtTime(0,t+o+.38);g.connect(ac.destination)
-    for(const f of [440,480]){const s=ac.createOscillator();s.frequency.value=f;s.type='sine';s.connect(g);s.start(t+o);s.stop(t+o+.4)}}}catch{}
+let toneName='classic'
+const TONES={classic:{f:[440,480],t:'sine',o:[0,.45]},chime:{f:[660,880],t:'triangle',o:[0,.25,.5]},digital:{f:[1000],t:'square',o:[0,.2,.4,.6]},soft:{f:[392,523],t:'sine',o:[0,.6]}}
+function tone(){ // looping ring, shape depends on the chosen ringtone
+  try{ac=ac||new AudioContext();const t=ac.currentTime,k=TONES[toneName]||TONES.classic
+  for(const o of k.o){const g=ac.createGain();g.gain.setValueAtTime(0,t+o);g.gain.linearRampToValueAtTime(k.t==='square'?.08:.22,t+o+.03);g.gain.setValueAtTime(k.t==='square'?.08:.22,t+o+.2);g.gain.linearRampToValueAtTime(0,t+o+.24);g.connect(ac.destination)
+    for(const f of k.f){const s=ac.createOscillator();s.frequency.value=f;s.type=k.t;s.connect(g);s.start(t+o);s.stop(t+o+.26)}}}catch{}
 }
+function ding(){try{ac=ac||new AudioContext();const t=ac.currentTime,g=ac.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.25,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.5);g.connect(ac.destination)
+  for(const [f,d] of [[880,0],[1320,.12]]){const s=ac.createOscillator();s.frequency.value=f;s.type='sine';s.connect(g);s.start(t+d);s.stop(t+d+.4)}}catch{}}
 function syncRing(){const any=[...cards.values()].some(c=>c.kind==='call');if(any&&!ringT){tone();ringT=setInterval(tone,2200)}if(!any&&ringT){clearInterval(ringT);ringT=null}}
 function drop(id){const c=cards.get(id);if(!c)return;clearTimeout(c.timer);c.el.remove();cards.delete(id);syncRing();if(!cards.size)window.toast.empty();else size()}
 function add(i){
   if(cards.has(i.id))return
+  if(i.tone)toneName=i.tone
+  if(i.kind==='msg'&&!i.quiet)ding()
   const el=document.createElement('div'),call=i.kind==='call';el.className='c '+(call?'call':'msg')
   const esc=s=>String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))
   el.innerHTML=`<div class="h"><div class="av">${esc(ini(i.who||i.title))}</div><div class="t"><b>${esc(call?i.who+' is calling':i.title)}</b><span>${esc(call?(i.audio?'Audio call - ':'Video call - ')+i.body:i.body)}</span></div><button class="x" title="Dismiss">&times;</button></div>`+

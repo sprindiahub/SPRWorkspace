@@ -96,7 +96,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   const [info, setInfo] = useState<ChatInfo | null>(null), [msgs, setMsgs] = useState<Msg[]>([]), [err, setErr] = useState(''), [more, setMore] = useState(false)
   const [text, setText] = useState(''), [reply, setReply] = useState<Msg | null>(null), [editing, setEditing] = useState<Msg | null>(null), [busy, setBusy] = useState(false)
   const [sel, setSel] = useState<number | null>(null), [panel, setPanel] = useState(false), [loaded, setLoaded] = useState(false)
-  const [st, setSt] = useState<Record<number, CallStatus>>({}), [tab, setTab] = useState<'chat' | 'shared' | 'recap'>('chat'), [emoji, setEmoji] = useState(false), [menu, setMenu] = useState(false)
+  const [st, setSt] = useState<Record<number, CallStatus>>({}), [muteMenu, setMuteMenu] = useState(false), [tab, setTab] = useState<'chat' | 'shared' | 'recap'>('chat'), [emoji, setEmoji] = useState(false), [menu, setMenu] = useState(false)
   const scroller = useRef<HTMLDivElement>(null), stick = useRef(true), prevH = useRef(0), marked = useRef(0), fileIn = useRef<HTMLInputElement>(null), ta = useRef<HTMLTextAreaElement>(null)
 
   const merge = (list: Msg[]) => setMsgs(old => { const mp = new Map(old.map(x => [x.id, x])); list.forEach(x => mp.set(x.id, x)); return [...mp.values()].sort((a, b) => a.id - b.id) })
@@ -200,6 +200,9 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
           <button onClick={() => { setMenu(false); startMeeting(true) }}><Icon n="phone" size={16} /> Audio call</button>
           <button onClick={() => { setMenu(false); nav('/calendar') }}><Icon n="calendar" size={16} /> Schedule a meeting</button></div>}
       </div>}
+      <div className="meetnow"><button className={'icon-btn' + (info.mute ? ' on' : '')} aria-label="Notifications for this chat" title={info.mute === 1 ? 'Muted' : info.mute === 2 ? 'Mentions only' : 'All alerts on'} onClick={() => setMuteMenu(!muteMenu)}><Icon n="bell" size={19} />{!!info.mute && <small className="mute-tag">{info.mute === 1 ? 'off' : '@'}</small>}</button>
+        {muteMenu && <div className="menu" onMouseLeave={() => setMuteMenu(false)}>{([[0, 'All messages'], [2, 'Mentions only'], [1, 'Muted']] as [number, string][]).map(([m, l]) =>
+          <button key={m} onClick={() => { setMuteMenu(false); api.put(`/chats/${info.id}/mute`, { mode: m }).then(() => setInfo(i => i ? { ...i, mute: m } as ChatInfo : i)).catch(() => {}) }}>{(info.mute || 0) === m ? '✓ ' : ''}{l}</button>)}</div>}</div>
       <button className={'icon-btn pcount' + (panel ? ' on' : '')} aria-label="Details" title="View and add participants" onClick={() => setPanel(!panel)}><Icon n="userplus" />{info.kind !== 'direct' && <small>{info.members?.length ?? ''}</small>}</button>
     </div>
     <div className="cbody">

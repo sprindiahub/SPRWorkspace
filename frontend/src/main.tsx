@@ -15,6 +15,7 @@ import Admin from './pages/Admin'
 import CalendarPage from './pages/Calendar'
 import MeetingRoom from './pages/MeetingRoom'
 import IncomingCall from './IncomingCall'
+import Prefs, { statusColor, pushPrefs } from './Prefs'
 import { enablePush } from './push'
 import './styles.css'
 
@@ -64,25 +65,27 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   useEffect(() => { const s = () => { if (!document.hidden) api.post('/me/seen').catch(() => {}) }; s(); const t = setInterval(s, 45000); return () => clearInterval(t) }, [])
   const [hasDesk, setHasDesk] = React.useState(false)
   useEffect(() => { if (!(window as any).sprDesktop) api.get('/app-info').then((r: any) => setHasDesk(!!r.desktop)).catch(() => {}) }, [])
-  useEffect(() => { const d = (window as any).sprDesktop; if (d) d.badge(unread + chatUnread) }, [unread, chatUnread])
-  // Desktop app: native popups for new messages and notifications, even while minimised to the tray
+  // Desktop app: the tray app itself polls for calls and messages in the background (even with this window closed).
+  // Here we only hand it the sign-in, our sound choices and the unread badge for the taskbar.
   useEffect(() => {
     const d = (window as any).sprDesktop; if (!d) return
+    d.auth?.(auth.token() || ''); pushPrefs()
     d.onOpen?.((p: string) => nav(p))
-    d.onReply?.((chatId: number, text: string) => { api.post(`/chats/${chatId}/messages`, { body: text }).catch(() => {}) })
-    let msg = -1, note = -1, call = -1, live = true
-    const tick = () => api.get<{ msg: number; note: number; call: number; calls: { id: number; who: string; title: string; path: string; audio?: boolean }[]; items: { title: string; body: string; path: string; chat_id?: number }[] }>(`/notify/feed?msg=${msg}&note=${note}&call=${call}`).then(r => {
-      if (!live) return
-      r.items.forEach(i => d.notify(i.title, i.body, i.path, i.chat_id)); r.calls.forEach(c => d.ring(c.id, c.who, c.title, c.path, c.audio)); msg = r.msg; note = r.note; call = r.call
-    }).catch(() => {})
-    tick(); const t = setInterval(tick, 3000); return () => { live = false; clearInterval(t) }
   }, [])
+  useEffect(() => {
+    const d = (window as any).sprDesktop; if (!d) return
+    const n = unread + chatUnread; let icon = ''
+    if (n > 0) { try { const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d')!; x.fillStyle = '#c4314b'; x.beginPath(); x.arc(16, 16, 16, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = 'bold 19px Segoe UI, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(n > 9 ? '9+' : String(n), 16, 17); icon = c.toDataURL('image/png') } catch { /* badge icon is optional */ } }
+    d.badge(n, icon)
+  }, [unread, chatUnread])
+  const [status, setStatus] = useState<string>((user as any).status || 'available')
+  const [showPrefs, setShowPrefs] = useState(false)
   const [pushState, setPushState] = useState<string>('')
   useEffect(() => { if (!(window as any).sprDesktop) enablePush(false).then(setPushState) }, [])
   const turnOn = async () => setPushState(await enablePush(true))
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
   const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
-  const out = () => { auth.clear(); onOut(); nav('/') }
+  const out = () => { (window as any).sprDesktop?.auth?.(''); auth.clear(); onOut(); nav('/') }
   const full = /^\/(chat|teams|calendar)/.test(loc.pathname)
   const task = /^\/(tasks|workspace|archive)/.test(loc.pathname)
   const item = (to: string, label: string, icon: string, badge?: number) =>
@@ -101,8 +104,10 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       {hasDesk && <a className="ri" title="Download the Windows desktop app" href="/downloads/desktop" download><Icon n="install" size={20} />Desktop</a>}
       <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
       <button className="ri" title="Sign out" onClick={out}><Icon n="logout" size={20} />Sign out</button>
+      <button className="ri" title="Status and sounds" onClick={() => setShowPrefs(true)}><span className="st-dot" style={{ background: statusColor(status) }} /><Icon n="bell" size={20} />Status</button>
       <button className="ri" title="My profile" onClick={() => setProf(true)} style={{ marginTop: 6 }}><Ava p={user} size={40} /></button>
     </aside>
+    {showPrefs && <Prefs status={status} onStatus={setStatus} onClose={() => setShowPrefs(false)} />}
     {prof && <Profile user={user} onUser={onUser} onClose={() => setProf(false)} />}
     {pushState === 'off' && <div className="pushbar"><Icon n="bell" size={18} /><span>Get a ring for calls and an alert for messages, even when the app is closed.</span><button className="btn sm" onClick={turnOn}>Turn on</button><button className="icon-btn" aria-label="Dismiss" onClick={() => setPushState('dismissed')}><Icon n="x" size={16} /></button></div>}
     <main className={full ? 'fill' : ''}>
@@ -136,6 +141,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       <div className="sheet-grab" />
       <div className="row" style={{ gap: 12, marginBottom: 6 }} onClick={() => { setMore(false); setProf(true) }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
       <button className="sheet-item" onClick={() => { setMore(false); setProf(true) }}><Icon n="user" size={18} /> My profile</button>
+      <button className="sheet-item" onClick={() => { setMore(false); setShowPrefs(true) }}><i className="pf-dot" style={{ background: statusColor(status) }} /> Status and sounds</button>
       <button className="sheet-item" onClick={() => { setMore(false); nav('/teams') }}><Icon n="users" size={18} /> Teams</button>
       {isSA(user) && <button className="sheet-item" onClick={() => { setMore(false); nav('/admin') }}><Icon n="settings" size={18} /> Admin console</button>}
       {!isStandalone() && <button className="sheet-item" onClick={() => { setMore(false); install() }}><Icon n="install" size={18} /> Add to home screen</button>}

@@ -157,7 +157,7 @@ def change_password(b: PwChange, u: dict = Depends(signed_in)):
 
 
 # ---------------------------------------------------------------- users (managed by the Super Admin)
-USER_COLS = "id,username,name,email,role,title,department_id,pastel_color,is_active,last_seen,created_at"
+USER_COLS = "id,username,name,email,role,title,department_id,pastel_color,is_active,last_seen,created_at,status,status_until"
 
 
 class UserIn(BaseModel):

@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 2.6 / Desktop 1.3.0 - Teams-style background alerts and controls
+- **Alerts with the window closed:** the desktop app now polls for calls and messages itself (sign-in kept encrypted with Windows safeStorage), so the ring and popups arrive within ~3 s even if the window was never opened.
+- **Always running:** "Start with Windows" is switched on automatically (hidden in the tray), plus a 5-minute watchdog task that relaunches the app if it is killed, and crash recovery. Quit from the tray stops it (same as Teams).
+- **Ring stops correctly:** a call popup disappears when the caller hangs up, the call is answered on another device, or you decline (new `POST /api/meetings/{id}/decline`). The feed returns `ringing` ids.
+- **Missed calls:** an unanswered call posts a "Missed call" notification, a popup and a push.
+- **Taskbar:** unread count overlay on the taskbar icon and flashing when a message or call arrives while hidden.
+- **Status:** Available / Busy / Do not disturb / Away (optional auto-reset). Do not disturb silences rings, popups, sounds and pushes.
+- **Per-chat mute:** bell in the chat header: all messages, mentions only, or muted (`chat_members.mute`).
+- **Sounds:** choose the call ringtone (Classic, Chime, Digital, Soft) and turn the message sound on or off, in the app and the desktop popups.
+- Schema: `users.status/status_until`, `chat_members.mute`, `meetings.instant`, `call_missed`.
+
 ## 2.5 - Calls that connect, and a ring on every device
 - **Calls across networks:** the call room had no STUN servers, so video and audio only worked between two people on the same LAN. Public STUN servers are now the default (a TURN relay can be added with `ICE_SERVERS` in the server `.env`). Each tile shows Connecting / Reconnecting while a link is being made.
 - **Web Push (phones, browsers, installed PWA):** incoming calls and new messages now arrive as system notifications even when the app is closed. Calls stay on screen with Accept / Decline and a long vibration; messages have an inline Reply on Android. New `backend/push.py`, `push_subs` table, VAPID key kept in `backend/data/`.

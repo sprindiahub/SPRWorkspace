@@ -46,6 +46,8 @@ users = Table("users", meta,
               Column("photo", String(80)),
               Column("is_active", Integer, nullable=False, default=1),
               Column("token_ver", Integer, nullable=False, default=1),
+              Column("status", String(12), nullable=False, default="available"),   # available|busy|dnd|away
+              Column("status_until", DateTime),
               Column("created_at", DateTime, default=datetime.utcnow))
 
 tasks = Table("tasks", meta,
@@ -120,6 +122,7 @@ chat_members = Table("chat_members", meta,
                      Column("removed", Integer, nullable=False, default=0),
                      Column("read_upto", Integer),
                      Column("last_read_id", Integer, nullable=False, default=0),
+                     Column("mute", Integer, nullable=False, default=0),     # 0 all alerts | 1 muted | 2 mentions only
                      Column("created_at", DateTime, default=datetime.utcnow),
                      UniqueConstraint("chat_id", "user_id", name="uq_chat_user"),
                      Index("ix_cm_user", "user_id"))
@@ -174,8 +177,15 @@ meetings = Table("meetings", meta,
                  Column("call_started_at", DateTime),              # current/last call in this meeting
                  Column("ended_at", DateTime),                     # NULL while the call is live
                  Column("had_joined", Integer, nullable=False, default=0),
+                 Column("instant", Integer, nullable=False, default=0),    # 1 = rang people (Meet now / call), not a scheduled meeting
                  Column("created_at", DateTime, default=datetime.utcnow),
                  Index("ix_meet_start", "start_at"))
+
+call_missed = Table("call_missed", meta,
+                    Column("id", Integer, primary_key=True, autoincrement=True),
+                    Column("meeting_id", Integer, nullable=False),
+                    Column("user_id", Integer, nullable=False),
+                    UniqueConstraint("meeting_id", "user_id", name="uq_call_missed"))
 
 meeting_attendees = Table("meeting_attendees", meta,
                           Column("id", Integer, primary_key=True, autoincrement=True),
@@ -246,7 +256,7 @@ def init_schema():
     # create_all never alters an existing table, so add columns introduced after the first release here
     from sqlalchemy import inspect
     ucols = {c["name"] for c in inspect(engine).get_columns("users")}
-    for col, ddl in (("phone", "VARCHAR(30)"), ("photo", "VARCHAR(80)")):
+    for col, ddl in (("phone", "VARCHAR(30)"), ("photo", "VARCHAR(80)"), ("status", "VARCHAR(12) NOT NULL DEFAULT 'available'"), ("status_until", "DATETIME")):
         if col not in ucols:
             with engine.begin() as c:
                 c.execute(text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
@@ -255,7 +265,8 @@ def init_schema():
         with engine.begin() as c:
             c.execute(text("ALTER TABLE notifications ADD COLUMN meeting_id INTEGER"))
     for tbl, add in (("messages", (("kind", "VARCHAR(12)"), ("ref", "INTEGER"))),
-                     ("meetings", (("call_started_at", "DATETIME"), ("ended_at", "DATETIME"), ("had_joined", "INTEGER NOT NULL DEFAULT 0")))):
+                     ("chat_members", (("mute", "INTEGER NOT NULL DEFAULT 0"),)),
+                     ("meetings", (("call_started_at", "DATETIME"), ("ended_at", "DATETIME"), ("had_joined", "INTEGER NOT NULL DEFAULT 0"), ("instant", "INTEGER NOT NULL DEFAULT 0")))):
         have = {c["name"] for c in inspect(engine).get_columns(tbl)}
         for col, ddl in add:
             if col not in have:

@@ -13,7 +13,7 @@ export type ChatItem = {
   id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; removed: number; unread: number
   last: { text: string; at: string; by: string; mine: boolean } | null; other?: Person & { last_seen?: string | null }; members?: number
 }
-export type ChatInfo = { id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; team_name?: string; removed: number; can_post: boolean; other?: Person & { last_seen?: string | null }; members?: Person[] }
+export type ChatInfo = { id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; team_name?: string; removed: number; can_post: boolean; mute?: number; other?: Person & { last_seen?: string | null }; members?: Person[] }
 export type Msg = {
   id: number; chat_id: number; user_id: number; user_name: string; user_color: string; body: string | null; deleted: number; edited: number; created_at: string
   kind?: string | null; ref?: number | null

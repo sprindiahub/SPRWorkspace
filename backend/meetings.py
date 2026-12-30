@@ -350,6 +350,14 @@ class InstantIn(BaseModel):
     audio: bool = False
 
 
+@router.post("/api/meetings/{mid}/decline")
+def decline_call(mid: int, u: dict = Depends(m.signed_in)):
+    """Declined a ringing call: stop ringing on this person's devices and do not count it as missed."""
+    _see(mid, u)
+    x("UPDATE meeting_attendees SET response='declined' WHERE meeting_id=:m AND user_id=:u AND response='pending'", m=mid, u=u["id"])
+    return {"ok": True}
+
+
 @router.post("/api/meetings/instant")
 def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
     """Meet now: from a chat (everyone in it) or with picked people."""
@@ -368,7 +376,7 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
     now = datetime.utcnow().replace(microsecond=0)
     title = name or f"Meeting with {u['name']}"
     mid = insert(db.meetings, title=title, start_at=now, end_at=now + timedelta(hours=1), organizer_id=u["id"],
-                 chat_id=b.chat_id or None, recurrence="none", cancelled=0, reminded=1, call_started_at=now, had_joined=0)
+                 chat_id=b.chat_id or None, recurrence="none", cancelled=0, reminded=1, call_started_at=now, had_joined=0, instant=1)
     for i in ids:
         insert(db.meeting_attendees, meeting_id=mid, user_id=i, response="pending")
         _notify(i, mid, f"{u['name']} started a meeting: {title}. Join now")
@@ -377,7 +385,7 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
         chat.event(b.chat_id, u, "call", "Audio call started" if b.audio else "Call started", ref=mid)
     try:
         import push
-        push.send(list(ids), {"type": "call", "id": mid, "who": u["name"], "audio": bool(b.audio), "title": f'{u["name"]} is calling',
+        push.send([k for k in ids if __import__('chat')._status_of(k) != 'dnd'], {"type": "call", "id": mid, "who": u["name"], "audio": bool(b.audio), "title": f'{u["name"]} is calling',
                               "body": ("Audio call" if b.audio else "Video call") + f" - {title}",
                               "url": f"/meet/{mid}" + ("?audio=1" if b.audio else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
     except Exception:

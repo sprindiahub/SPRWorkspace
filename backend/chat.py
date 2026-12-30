@@ -9,6 +9,7 @@ Rules (enforced here on the server, never only in the screen):
 from datetime import datetime, timedelta
 import re
 import secrets
+import time
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -416,34 +417,118 @@ def chat_list(u: dict = Depends(m.signed_in)):
     return {"chats": m.clean_deep(out)}
 
 
+ST_SQL = "CASE WHEN us.status_until IS NOT NULL AND us.status_until<:now THEN 'available' ELSE COALESCE(us.status,'available') END"
+_sweep_at = 0.0
+
+
+def _status_of(uid: int) -> str:
+    r = q1(f"SELECT {ST_SQL} AS st FROM users us WHERE us.id=:i", i=uid, now=datetime.utcnow())
+    return (r or {}).get("st") or "available"
+
+
+def _wants(mute: int, status: str, username: str, body: str) -> bool:
+    """Teams-style alert rules: Do not disturb silences everything; a chat can be muted or set to mentions only."""
+    if status == "dnd" or mute == 1:
+        return False
+    return mute != 2 or f"@{username}".lower() in (body or "").lower()
+
+
+def alertees(chat_id: int, sender_id: int, body: str) -> list:
+    now = datetime.utcnow()
+    rows = q(f"""SELECT cm.user_id,cm.mute,us.username,{ST_SQL} AS st FROM chat_members cm JOIN users us ON us.id=cm.user_id
+                 WHERE cm.chat_id=:c AND cm.removed=0 AND cm.user_id<>:s AND us.is_active=1""", c=chat_id, s=sender_id, now=now)
+    return [r["user_id"] for r in rows if _wants(r["mute"] or 0, r["st"], r["username"], body)]
+
+
+def sweep_missed():
+    """A call nobody answered becomes a 'Missed call' entry plus an alert, even if the person's apps were all closed."""
+    global _sweep_at
+    if time.time() - _sweep_at < 5:
+        return
+    _sweep_at = time.time()
+    n = datetime.utcnow()
+    for r in q("""SELECT mt.id,mt.title,us.name AS who,a.user_id FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id
+                  JOIN users us ON us.id=mt.organizer_id
+                  WHERE mt.instant=1 AND mt.cancelled=0 AND a.response='pending' AND mt.start_at<:old AND mt.start_at>:lim
+                  AND NOT EXISTS (SELECT 1 FROM call_missed k WHERE k.meeting_id=mt.id AND k.user_id=a.user_id) LIMIT 50""",
+                 old=n - timedelta(seconds=45), lim=n - timedelta(hours=12)):
+        try:
+            insert(db.call_missed, meeting_id=r["id"], user_id=r["user_id"])
+        except Exception:
+            continue
+        insert(db.notifications, user_id=r["user_id"], meeting_id=r["id"], message=f"Missed call from {r['who']}", is_read=0)
+        try:
+            import push
+            push.send([r["user_id"]], {"type": "missed", "title": "Missed call", "body": f"{r['who']} called you", "url": "/notifications", "tag": f"call-{r['id']}"}, ttl=86400)
+        except Exception:
+            pass
+
+
 @router.get("/api/notify/feed")
 def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends(m.signed_in)):
-    """Desktop popups: new messages/notifications since the given ids. First call (-1) only returns the current ids."""
+    """Desktop popups: new messages/notifications since the given ids. First call (-1) only returns the current ids.
+    Also says which calls are still ringing (so popups stop when the caller hangs up or it is answered elsewhere)."""
+    sweep_missed()
+    now = datetime.utcnow()
+    st = _status_of(u["id"])
     mx = q1("""SELECT COALESCE(MAX(g.id),0) AS n FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u
                WHERE cm.removed=0""", u=u["id"])["n"]
     nx = q1("SELECT COALESCE(MAX(id),0) AS n FROM notifications WHERE user_id=:u", u=u["id"])["n"]
     items, calls = [], []
     cx = q1("SELECT COALESCE(MAX(id),0) AS n FROM meetings")["n"]
-    if call >= 0:   # someone just started a meeting with this person in it: ring
+    ringing = [r["id"] for r in q("""SELECT mt.id FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
+                  WHERE mt.instant=1 AND mt.cancelled=0 AND mt.ended_at IS NULL AND a.response='pending' AND mt.organizer_id<>:u AND mt.start_at>=:t
+                  AND (mt.start_at>=:g OR EXISTS (SELECT 1 FROM meeting_presence p WHERE p.meeting_id=mt.id AND p.user_id=mt.organizer_id AND p.last_seen>=:f))""",
+                  u=u["id"], t=now - timedelta(seconds=45), g=now - timedelta(seconds=15), f=now - timedelta(seconds=15))]
+    if call >= 0 and st != "dnd":   # someone just started a meeting with this person in it: ring
         for r in q("""SELECT mt.id,mt.title,us.name AS who FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
                       JOIN users us ON us.id=mt.organizer_id
                       WHERE mt.id>:a AND mt.cancelled=0 AND mt.organizer_id<>:u AND mt.start_at>=:t AND mt.start_at<=:n
-                      ORDER BY mt.id LIMIT 3""", u=u["id"], a=call, t=datetime.utcnow() - timedelta(seconds=90), n=datetime.utcnow() + timedelta(seconds=5)):
+                      ORDER BY mt.id LIMIT 3""", u=u["id"], a=call, t=now - timedelta(seconds=90), n=now + timedelta(seconds=5)):
             au = (r["title"] or "").startswith("Audio call")
             calls.append({"id": r["id"], "title": r["title"], "who": r["who"], "audio": au, "path": f'/meet/{r["id"]}' + ("?audio=1" if au else "")})
-    if msg >= 0:
-        for r in q("""SELECT g.id,g.chat_id,g.body,g.file_name,us.name AS sender,c.kind,c.name AS cname
+    if msg >= 0 and st != "dnd":
+        for r in q("""SELECT g.id,g.chat_id,g.body,g.file_name,us.name AS sender,c.kind,c.name AS cname,cm.mute,me.username AS me_user
                       FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u AND cm.removed=0
-                      JOIN chats c ON c.id=g.chat_id JOIN users us ON us.id=g.user_id
-                      WHERE g.id>:a AND g.user_id<>:u AND g.deleted=0 ORDER BY g.id LIMIT 5""", u=u["id"], a=msg):
+                      JOIN chats c ON c.id=g.chat_id JOIN users us ON us.id=g.user_id JOIN users me ON me.id=:u
+                      WHERE g.id>:a AND g.user_id<>:u AND g.deleted=0 AND g.kind IS NULL ORDER BY g.id LIMIT 5""", u=u["id"], a=msg):
+            if not _wants(r["mute"] or 0, st, r["me_user"], r["body"]):
+                continue
             body = (r["body"] or "").strip() or ("Sent a file: " + (r["file_name"] or "attachment"))
             title = r["sender"] if r["kind"] == "direct" else f'{r["sender"]} in {r["cname"] or "chat"}'
             items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}', "chat_id": r["chat_id"]})
-    if note >= 0:
+    if note >= 0 and st != "dnd":
         for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' ORDER BY id LIMIT 5", u=u["id"], a=note):
             path = f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/activity')
             items.append({"title": "SPR Workspace", "body": (r["message"] or "")[:160], "path": path})
-    return {"msg": mx, "note": nx, "call": cx, "items": items, "calls": calls}
+    return {"msg": mx, "note": nx, "call": cx, "items": items, "calls": calls, "ringing": ringing, "status": st}
+
+
+class StatusIn(BaseModel):
+    status: str
+    minutes: Optional[int] = None
+
+
+@router.put("/api/me/status")
+def set_status(b: StatusIn, u: dict = Depends(m.signed_in)):
+    if b.status not in ("available", "busy", "dnd", "away"):
+        raise HTTPException(400, "Unknown status")
+    until = datetime.utcnow() + timedelta(minutes=b.minutes) if (b.minutes and b.status != "available") else None
+    x("UPDATE users SET status=:s, status_until=:t WHERE id=:i", s=b.status, t=until, i=u["id"])
+    return {"status": b.status, "status_until": (until.isoformat() + "Z") if until else None}
+
+
+class MuteIn(BaseModel):
+    mode: int
+
+
+@router.put("/api/chats/{cid}/mute")
+def set_mute(cid: int, b: MuteIn, u: dict = Depends(m.signed_in)):
+    if b.mode not in (0, 1, 2):
+        raise HTTPException(400, "Unknown mode")
+    _access(cid, u)
+    x("UPDATE chat_members SET mute=:m WHERE chat_id=:c AND user_id=:u", m=b.mode, c=cid, u=u["id"])
+    return {"mute": b.mode}
 
 
 @router.get("/api/chats/unread-count")
@@ -457,7 +542,7 @@ def chat_unread(u: dict = Depends(m.signed_in)):
 def chat_info(cid: int, u: dict = Depends(m.signed_in)):
     c, mem, cut, can_post = _access(cid, u)
     info = {"id": c["id"], "kind": c["kind"], "name": c["name"], "description": c["description"], "team_id": c["team_id"],
-            "removed": mem["removed"], "can_post": can_post}
+            "removed": mem["removed"], "can_post": can_post, "mute": mem["mute"] or 0}
     if c["team_id"]:
         info["team_name"] = q1("SELECT name FROM teams WHERE id=:i", i=c["team_id"])["name"]
     if c["kind"] == "direct":
@@ -542,7 +627,7 @@ def _post(c, u, body, reply_to=None, file=None, kind=None, ref=None) -> dict:
     if not kind:
         try:
             import push
-            to = [r["user_id"] for r in q("SELECT user_id FROM chat_members WHERE chat_id=:c AND removed=0 AND user_id<>:u", c=c["id"], u=u["id"])]
+            to = alertees(c["id"], u["id"], body or "")
             nm = u["name"] if c["kind"] == "direct" else f'{u["name"]} in {c["name"] or "chat"}'
             push.send(to, {"type": "msg", "title": nm, "body": (body or ("Sent a file: " + (f.get("name") or "attachment")))[:160],
                            "chat_id": c["id"], "url": f'/chat/{c["id"]}', "tag": f'chat-{c["id"]}'}, ttl=3600)

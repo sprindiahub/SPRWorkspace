@@ -1,5 +1,5 @@
 // SPR Workspace desktop shell: tray icon, close-to-tray, unread badge, start with Windows.
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, session, dialog } = require('electron')
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, session, dialog, safeStorage, net } = require('electron')
 const fs = require('fs'), path = require('path')
 const { autoUpdater } = require('electron-updater')
 
@@ -12,7 +12,7 @@ const serverUrl = () => process.env.SPR_URL || readCfg().url || DEFAULT_URL
 
 let win, tray, quitting = false
 if (!app.requestSingleInstanceLock()) app.quit()
-app.on('second-instance', () => show())
+app.on('second-instance', (_e, argv) => { if (!(argv || []).includes('--hidden')) show() })   // the watchdog relaunches with --hidden: do nothing if already running
 
 function show() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus() }
 
@@ -39,7 +39,7 @@ function menu() {
   return Menu.buildFromTemplate([
     { label: 'Open SPR Workspace', click: show },
     { type: 'separator' },
-    { label: 'Start with Windows', type: 'checkbox', checked: login, click: i => app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }) },
+    { label: 'Start with Windows (keeps call and message alerts on)', type: 'checkbox', checked: login, click: i => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); watchdog(i.checked) } },
     { label: `Check for updates (v${app.getVersion()})`, click: () => checkUpdate(true) },
     { label: 'Server address...', click: () => { show(); win.loadURL(serverUrl()) } },
     { type: 'separator' },
@@ -80,9 +80,84 @@ app.whenReady().then(() => {
   tray.setToolTip('SPR Workspace'); tray.setContextMenu(menu()); tray.on('click', show)
   if (process.argv.includes('--hidden')) win.hide()
   if (process.platform === 'win32') app.setAppUserModelId('com.spr.workspace')
+  firstRun(); startPoller()
 })
 
-ipcMain.on('badge', (_e, n) => { tray && tray.setToolTip(n > 0 ? `SPR Workspace (${n} unread)` : 'SPR Workspace'); if (win) win.setOverlayIcon && n === 0 && win.setOverlayIcon(null, '') })
+// ---- Always-on: start with Windows (on by default), watchdog restart, crash recovery -------------------------------
+function watchdog(on) {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  const { execFile } = require('child_process')
+  if (on) execFile('schtasks', ['/Create', '/F', '/SC', 'MINUTE', '/MO', '5', '/TN', 'SPRWorkspaceWatchdog', '/TR', `"${process.execPath}" --hidden`], () => {})
+  else execFile('schtasks', ['/Delete', '/F', '/TN', 'SPRWorkspaceWatchdog'], () => {})
+}
+function firstRun() {
+  const c = readCfg()
+  if (!c.autostartSet) { app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] }); c.autostartSet = true; writeCfg(c) }
+  if (app.getLoginItemSettings().openAtLogin) watchdog(true)      // re-assert every start so an update never loses it
+  tray && tray.setContextMenu(menu())
+}
+process.on('uncaughtException', () => { try { app.relaunch({ args: ['--hidden'] }) } catch {} ; quitting = true; app.exit(1) })
+app.on('render-process-gone', (_e, wc) => { if (win && wc === win.webContents) win.reload() })
+
+// ---- Background alerts: the main process polls the server itself, so calls and messages arrive even if the window never opened
+const tokFile = () => path.join(app.getPath('userData'), 'session.bin')
+let token = null, feed = { msg: -1, note: -1, call: -1 }, base = null, ringing = new Set(), lastPoll = 0
+function loadToken() { try { const b = fs.readFileSync(tokFile()); token = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(b) : b.toString('utf8') } catch { token = null } }
+function saveToken(t) {
+  token = t || null; feed = { msg: -1, note: -1, call: -1 }; ringing.clear()
+  try { if (!t) fs.rmSync(tokFile(), { force: true }); else fs.writeFileSync(tokFile(), safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t) : Buffer.from(t)) } catch {}
+}
+ipcMain.on('auth', (_e, t) => { if (t !== token) saveToken(t) })
+ipcMain.on('prefs', (_e, p) => { const c = readCfg(); c.ringtone = String(p && p.ringtone || 'classic'); c.msgSound = p && p.msgSound === false ? false : true; writeCfg(c) })
+async function api(pathname, opt = {}) {
+  const urls = base ? [base] : [serverUrl().replace(/\/$/, ''), LAN_URL]
+  let err
+  for (const u of urls) {
+    try {
+      const r = await net.fetch(u + '/api' + pathname, { ...opt, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } })
+      base = u
+      if (r.status === 401) { saveToken(null); return null }
+      return r.ok ? await r.json() : null
+    } catch (e) { err = e; base = null }
+  }
+  return null
+}
+const toneOf = () => readCfg().ringtone || 'classic'
+async function tick() {
+  if (!token) return
+  const r = await api(`/notify/feed?msg=${feed.msg}&note=${feed.note}&call=${feed.call}`)
+  if (!r) return
+  const first = feed.msg < 0
+  feed = { msg: r.msg, note: r.note, call: r.call }
+  const here = win && win.isVisible() && win.isFocused()
+  const cfg = readCfg()
+  if (!first) {
+    r.items.forEach(i => {
+      const missed = /^Missed call/.test(i.body || '')
+      if (here && !missed) return
+      pushToast({ id: 'm' + Date.now() + Math.random(), kind: 'msg', title: missed ? 'Missed call' : String(i.title).slice(0, 80), body: String(i.body).slice(0, 200), path: i.path, chat_id: i.chat_id, quiet: cfg.msgSound === false, tone: toneOf() })
+      if (win && !here) win.flashFrame(true)
+    })
+    r.calls.forEach(c => {
+      if (seenCalls.has(c.id)) return; seenCalls.add(c.id); ringing.add(c.id)
+      pushToast({ id: 'c' + c.id, kind: 'call', who: String(c.who).slice(0, 60), body: String(c.title).slice(0, 120), path: c.path, audio: !!c.audio, tone: toneOf() })
+      if (win && !win.isVisible()) win.flashFrame(true)
+    })
+  }
+  // stop the ring when the caller hangs up, it is answered on another device, or it was declined
+  const live = new Set(r.ringing || [])
+  for (const id of [...ringing]) if (!live.has(id)) { ringing.delete(id); dropToast('c' + id) }
+}
+function startPoller() { loadToken(); const loop = async () => { try { await tick() } catch {} setTimeout(loop, 3000) }; loop() }
+function dropToast(id) { if (toastWin && !toastWin.isDestroyed() && toastReady) toastWin.webContents.send('toast:drop', id); toastQueue = toastQueue.filter(i => i.id !== id) }
+
+
+ipcMain.on('badge', (_e, n, dataUrl) => {
+  tray && tray.setToolTip(n > 0 ? `SPR Workspace (${n} unread)` : 'SPR Workspace')
+  if (!win) return
+  if (n > 0 && dataUrl) win.setOverlayIcon(nativeImage.createFromDataURL(dataUrl), `${n} unread`); else { win.setOverlayIcon(null, ''); win.flashFrame(false) }
+})
+app.on('browser-window-focus', () => { if (win) win.flashFrame(false) })
 // Teams-style popups (own always-on-top window): incoming calls ring with Accept / Decline, messages allow an inline reply.
 let toastWin = null, toastReady = false, toastQueue = []
 function ensureToast() {
@@ -111,16 +186,8 @@ ipcMain.on('toast:act', (_e, a) => {
   const go = p => { show(); if (win && p) win.webContents.send('open', String(p)) }
   if (a.action === 'accept' || a.action === 'open') go(a.path)
   else if (a.action === 'accept-audio') go(String(a.path).split('?')[0] + '?audio=1')
-  else if (a.action === 'reply' && win && a.chat_id && a.text) win.webContents.send('reply', Number(a.chat_id), String(a.text).slice(0, 4000))
+  else if (a.action === 'decline' && /^c\d+$/.test(String(a.id))) { const id = Number(String(a.id).slice(1)); ringing.delete(id); api(`/meetings/${id}/decline`, { method: 'POST' }) }
+  else if (a.action === 'reply' && a.chat_id && a.text) api(`/chats/${Number(a.chat_id)}/messages`, { method: 'POST', body: JSON.stringify({ body: String(a.text).slice(0, 4000) }) })
 })
-ipcMain.on('notify', (_e, title, body, route, chatId) => {
-  if (win && win.isVisible() && win.isFocused()) return
-  pushToast({ id: 'm' + Date.now() + Math.random(), kind: 'msg', title: String(title).slice(0, 80), body: String(body).slice(0, 200), path: route, chat_id: chatId })
-})
-const seenCalls = new Set()
-ipcMain.on('ring', (_e, id, who, title, route, audio) => {
-  if (seenCalls.has(id)) return; seenCalls.add(id)
-  pushToast({ id: 'c' + id, kind: 'call', who: String(who).slice(0, 60), body: String(title).slice(0, 120), path: route, audio: !!audio })
-  if (win && !win.isVisible()) win.flashFrame(true)
-})
+const seenCalls = new Set()   // popups now come from the main-process poller above
 app.on('before-quit', () => { quitting = true })
