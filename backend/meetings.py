@@ -102,7 +102,7 @@ def _live_count(mid: int) -> int:
 def _shape(mt: dict, u: Optional[dict] = None, full: bool = True) -> dict:
     out = {"id": mt["id"], "title": mt["title"], "description": mt["description"], "start_at": mt["start_at"], "end_at": mt["end_at"],
            "organizer_id": mt["organizer_id"], "chat_id": mt["chat_id"], "recurrence": mt["recurrence"],
-           "repeat_until": mt["repeat_until"], "cancelled": bool(mt["cancelled"]), "live": _live_count(mt["id"])}
+           "repeat_until": mt["repeat_until"], "cancelled": bool(mt["cancelled"]), "instant": bool(mt.get("instant")), "live": _live_count(mt["id"])}
     org = q1("SELECT name FROM users WHERE id=:i", i=mt["organizer_id"])
     out["organizer_name"] = org["name"] if org else ""
     if mt["chat_id"]:
@@ -499,6 +499,42 @@ def join(mid: int, u: dict = Depends(m.signed_in)):
     msgs = q1("SELECT COALESCE(MAX(id),0) AS n FROM meeting_messages WHERE meeting_id=:m", m=mid)["n"]
     return {"sid": sid, "ice": _ice(), "meeting": _shape(mt, u, full=False), "signal_after": last, "msg_after": max(0, msgs - 50),
             "secure": True}
+
+
+class InviteIn(BaseModel):
+    user_ids: List[int]
+
+
+@router.post("/api/meetings/{mid}/invite")
+def invite(mid: int, b: InviteIn, u: dict = Depends(m.signed_in)):
+    """Add people to a call in progress: they get the ring like a new call."""
+    mt = _see(mid, u)
+    if mt["cancelled"] or mt["ended_at"]:
+        raise HTTPException(400, "This call has ended")
+    if not q1("SELECT id FROM meeting_presence WHERE meeting_id=:m AND user_id=:u", m=mid, u=u["id"]):
+        raise HTTPException(403, "Join the call first")
+    ids = {int(i) for i in b.user_ids} - {u["id"]}
+    if ids:
+        ids &= {r["id"] for r in q("SELECT id FROM users WHERE is_active=1 AND id IN (" + ",".join(str(int(i)) for i in ids) + ")")}
+    now = datetime.utcnow().replace(microsecond=0)
+    added = []
+    for i in ids:
+        if q1("SELECT id FROM meeting_presence WHERE meeting_id=:m AND user_id=:u", m=mid, u=i):
+            continue
+        if q1("SELECT id FROM meeting_attendees WHERE meeting_id=:m AND user_id=:u", m=mid, u=i):
+            x("UPDATE meeting_attendees SET response='pending', invited_at=:n WHERE meeting_id=:m AND user_id=:u", n=now, m=mid, u=i)
+        else:
+            insert(db.meeting_attendees, meeting_id=mid, user_id=i, response="pending", invited_at=now)
+        _notify(i, mid, f"{u['name']} added you to a call. Join now")
+        added.append(i)
+    try:
+        import push
+        au = (mt["title"] or "").startswith("Audio call")
+        push.send([k for k in added if __import__('chat')._status_of(k) != 'dnd'], {"type": "call", "id": mid, "who": u["name"], "audio": au, "title": f'{u["name"]} is calling',
+                  "body": "Added you to a call", "url": f"/meet/{mid}" + ("?audio=1" if au else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
+    except Exception:
+        pass
+    return {"ok": True, "added": len(added)}
 
 
 @router.post("/api/meetings/{mid}/leave")

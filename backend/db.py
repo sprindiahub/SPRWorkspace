@@ -192,6 +192,7 @@ meeting_attendees = Table("meeting_attendees", meta,
                           Column("meeting_id", Integer, ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False),
                           Column("user_id", Integer, nullable=False),
                           Column("response", String(10), nullable=False, default="pending"),   # pending|accepted|declined
+                          Column("invited_at", DateTime),   # set when someone is added to a call in progress
                           UniqueConstraint("meeting_id", "user_id", name="uq_meet_user"),
                           Index("ix_ma_user", "user_id"))
 
@@ -266,6 +267,7 @@ def init_schema():
             c.execute(text("ALTER TABLE notifications ADD COLUMN meeting_id INTEGER"))
     for tbl, add in (("messages", (("kind", "VARCHAR(12)"), ("ref", "INTEGER"))),
                      ("chat_members", (("mute", "INTEGER NOT NULL DEFAULT 0"),)),
+                     ("meeting_attendees", (("invited_at", "DATETIME"),)),
                      ("meetings", (("call_started_at", "DATETIME"), ("ended_at", "DATETIME"), ("had_joined", "INTEGER NOT NULL DEFAULT 0"), ("instant", "INTEGER NOT NULL DEFAULT 0")))):
         have = {c["name"] for c in inspect(engine).get_columns(tbl)}
         for col, ddl in add:

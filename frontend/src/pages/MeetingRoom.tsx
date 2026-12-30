@@ -8,7 +8,7 @@ import { startRing, stopRing } from '../ring'
 type Part = { id: number; sid: string; joined_at: string; name: string; pastel_color: string; title?: string | null }
 type Sig = { id: number; from_user: number; sid: string; kind: 'offer' | 'answer' | 'ice'; payload: string }
 type RMsg = { id: number; body: string; created_at: string; user_id: number; name: string }
-type Peer = { pc: RTCPeerConnection; uid: number; sid: string; stream: MediaStream; queue: RTCIceCandidateInit[]; ready: boolean; vSender: RTCRtpSender; aSender: RTCRtpSender }
+type Peer = { pc: RTCPeerConnection; uid: number; sid: string; stream: MediaStream; queue: RTCIceCandidateInit[]; ready: boolean; vSender: RTCRtpSender | null; aSender: RTCRtpSender | null }
 
 const secure = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
 
@@ -28,10 +28,13 @@ export default function MeetingRoom({ me }: { me: User }) {
   const [secs, setSecs] = useState(0)
   const isCall = new URLSearchParams(location.search).get('call') === '1', callTo = new URLSearchParams(location.search).get('to') || 'them'
   const [answered, setAnswered] = useState(false), [noAnswer, setNoAnswer] = useState(false)
+  const isCallRoom = isCall || !!meeting?.instant, hadOthers = useRef(false), alone = useRef(0)
+  const [adding, setAdding] = useState(false), [q, setQ] = useState(''), [found, setFound] = useState<User[]>([]), [picked, setPicked] = useState<number[]>([])
 
   const local = useRef<MediaStream | null>(null), camTrack = useRef<MediaStreamTrack | null>(null), screenTrack = useRef<MediaStreamTrack | null>(null)
   const peers = useRef(new Map<string, Peer>()), cursor = useRef({ sig: 0, msg: 0 }), mySid = useRef(''), ice = useRef<RTCIceServer[]>([])
   const alive = useRef(false), joinedAt = useRef(0), sideRef = useRef(side), recRef = useRef<{ rec: MediaRecorder; chunks: Blob[]; stop: () => Promise<void>; hook: (k: string, s: MediaStream) => void; t0: number } | null>(null)
+  const callRoomRef = useRef(false)
   const tick = () => bump(n => n + 1)
   sideRef.current = side
 
@@ -64,18 +67,24 @@ export default function MeetingRoom({ me }: { me: User }) {
 
   // ---------- peers
   const send = (to: number, kind: string, payload: string) => api.post(`/meetings/${mid}/signal`, { to, kind, payload }).catch(() => {})
-  const makePeer = (uid: number, sid: string): Peer => {
+  const makePeer = (uid: number, sid: string, offerer: boolean): Peer => {
     const pc = new RTCPeerConnection({ iceServers: ice.current })
-    const aT = pc.addTransceiver('audio', { direction: 'sendrecv' }), vT = pc.addTransceiver('video', { direction: 'sendrecv' })
-    const peer: Peer = { pc, uid, sid, stream: new MediaStream(), queue: [], ready: false, vSender: vT.sender, aSender: aT.sender }
-    const at = audioTrack(), vt = videoTrack()
-    if (at) aT.sender.replaceTrack(at).catch(() => {})
-    if (vt) vT.sender.replaceTrack(vt).catch(() => {})
+    const peer: Peer = { pc, uid, sid, stream: new MediaStream(), queue: [], ready: false, vSender: null, aSender: null }
+    // The offerer adds its own transceivers. The answerer must use the ones created by the offer (see attachLocal), or it would send nothing.
+    if (offerer) { pc.addTransceiver('audio', { direction: 'sendrecv' }); pc.addTransceiver('video', { direction: 'sendrecv' }); attachLocal(peer) }
     pc.onicecandidate = e => { if (e.candidate) send(uid, 'ice', JSON.stringify(e.candidate)) }
     pc.ontrack = e => { peer.stream.addTrack(e.track); e.track.onmute = e.track.onunmute = tick; tick() }
     pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') drop(`${uid}:${sid}`); tick() }
     peers.current.set(`${uid}:${sid}`, peer)
     return peer
+  }
+  const attachLocal = (peer: Peer) => {
+    for (const t of peer.pc.getTransceivers()) {
+      const k = t.receiver.track.kind, tr = k === 'audio' ? audioTrack() : videoTrack()
+      try { t.direction = 'sendrecv' } catch { /* stopped */ }
+      if (k === 'audio') peer.aSender = t.sender; else peer.vSender = t.sender
+      if (tr) t.sender.replaceTrack(tr).catch(() => {})
+    }
   }
   const drop = (key: string) => { const p = peers.current.get(key); if (!p) return; try { p.pc.close() } catch { /* closed */ } peers.current.delete(key); tick() }
   const flush = async (p: Peer) => { p.ready = true; for (const c of p.queue.splice(0)) await p.pc.addIceCandidate(c).catch(() => {}) }
@@ -85,8 +94,8 @@ export default function MeetingRoom({ me }: { me: User }) {
     try {
       if (s.kind === 'offer') {
         drop(key)
-        const p = makePeer(s.from_user, s.sid)
-        await p.pc.setRemoteDescription(JSON.parse(s.payload)); await flush(p)
+        const p = makePeer(s.from_user, s.sid, false)
+        await p.pc.setRemoteDescription(JSON.parse(s.payload)); attachLocal(p); await flush(p)
         const a = await p.pc.createAnswer(); await p.pc.setLocalDescription(a)
         send(s.from_user, 'answer', JSON.stringify(p.pc.localDescription))
       } else if (s.kind === 'answer') {
@@ -109,7 +118,7 @@ export default function MeetingRoom({ me }: { me: User }) {
       const key = `${p.id}:${p.sid}`
       const older = p.joined_at < mine.joined_at || (p.joined_at === mine.joined_at && p.id < me.id)
       if (older && !peers.current.has(key)) {
-        const peer = makePeer(p.id, p.sid)
+        const peer = makePeer(p.id, p.sid, true)
         try { const o = await peer.pc.createOffer(); await peer.pc.setLocalDescription(o); send(p.id, 'offer', JSON.stringify(peer.pc.localDescription)) } catch { drop(key) }
       }
     }
@@ -131,6 +140,11 @@ export default function MeetingRoom({ me }: { me: User }) {
         if (sideRef.current !== 'chat') setUnread(n => n + r.messages.filter(m => m.user_id !== me.id).length)
       }
       await reconcile(r.participants)
+      // A call ends when only one person is left (2 people: whoever hangs up ends it for both; 3+: the rest carry on).
+      if (callRoomRef.current) {
+        if (r.participants.length > 1) { hadOthers.current = true; alone.current = 0 }
+        else if (hadOthers.current && ++alone.current >= 2) { toast('Call ended'); await leave(); return }
+      }
     } catch (e: any) {
       if (/Join the meeting first/i.test(e.message)) { await rejoin() }
     }
@@ -168,7 +182,7 @@ export default function MeetingRoom({ me }: { me: User }) {
   useEffect(() => { if (phase !== 'in') return; const t = setInterval(() => setSecs(Math.floor((Date.now() - joinedAt.current) / 1000)), 1000); return () => clearInterval(t) }, [phase])
 
   // ---------- controls
-  const swapVideo = (t: MediaStreamTrack | null) => { peers.current.forEach(p => p.vSender.replaceTrack(t).catch(() => {})); setLocalView(new MediaStream(t ? [t] : [])) }
+  const swapVideo = (t: MediaStreamTrack | null) => { peers.current.forEach(p => p.vSender?.replaceTrack(t).catch(() => {})); setLocalView(new MediaStream(t ? [t] : [])) }
   const toggleCam = async () => {
     if (sharing) return toast('Stop sharing your screen first')
     if (camTrack.current && camTrack.current.readyState === 'live') { setCamOn(v => !v); return }
@@ -182,19 +196,44 @@ export default function MeetingRoom({ me }: { me: User }) {
   const toggleMic = async () => {
     if (!audioTrack()) {
       if (!secure) return toast('Microphone needs a secure (HTTPS) connection')
-      try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }), t = s.getAudioTracks()[0]; if (!local.current) local.current = new MediaStream(); local.current.addTrack(t); peers.current.forEach(p => p.aSender.replaceTrack(t).catch(() => {})); setMicOn(true); setMedia('ok') }
+      try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }), t = s.getAudioTracks()[0]; if (!local.current) local.current = new MediaStream(); local.current.addTrack(t); peers.current.forEach(p => p.aSender?.replaceTrack(t).catch(() => {})); setMicOn(true); setMedia('ok') }
       catch { toast('Could not start the microphone') }
       return
     }
     setMicOn(v => !v)
   }
+  const mixed = useRef<{ ctx: AudioContext; track: MediaStreamTrack } | null>(null)
+  const [picker, setPicker] = useState<null | { id: string; name: string; screen: boolean; thumb: string }[]>(null)
+  const [pickId, setPickId] = useState(''), [withAudio, setWithAudio] = useState(false)
+  const stopShare = () => {
+    screenTrack.current?.stop(); screenTrack.current = null; setSharing(false); swapVideo(videoTrack())
+    if (mixed.current) { mixed.current.ctx.close().catch(() => {}); mixed.current = null; peers.current.forEach(p => p.aSender?.replaceTrack(audioTrack()).catch(() => {})) }
+  }
   const share = async () => {
-    if (sharing) { screenTrack.current?.stop(); screenTrack.current = null; setSharing(false); swapVideo(videoTrack()); return }
+    if (sharing) return stopShare()
     if (!navigator.mediaDevices?.getDisplayMedia) return toast('Screen sharing is not available on this device')
+    const dk = (window as any).sprDesktop
+    if (dk?.screen) {   // desktop app: choose a screen or window ourselves
+      try { const l = await dk.screen.sources(); setPicker(l); setPickId(l[0]?.id || ''); setWithAudio(false) } catch { toast('Could not list screens') }
+      return
+    }
+    await startShare(false)
+  }
+  const startShare = async (audio: boolean, id?: string) => {
+    const dk = (window as any).sprDesktop
     try {
-      const s = await navigator.mediaDevices.getDisplayMedia({ video: true }), t = s.getVideoTracks()[0]
+      if (id) await dk.screen.pick(id, audio)
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio }), t = s.getVideoTracks()[0]
       screenTrack.current = t; setSharing(true); swapVideo(t)
-      t.onended = () => { screenTrack.current = null; setSharing(false); swapVideo(videoTrack()) }
+      t.onended = stopShare
+      const sa = s.getAudioTracks()[0]
+      if (sa) {   // computer sound + your microphone, mixed into the one audio the others hear
+        const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination()
+        ctx.createMediaStreamSource(new MediaStream([sa])).connect(dest)
+        const mic = audioTrack(); if (mic) ctx.createMediaStreamSource(new MediaStream([mic])).connect(dest)
+        const mt = dest.stream.getAudioTracks()[0]; mixed.current = { ctx, track: mt }
+        peers.current.forEach(p => p.aSender?.replaceTrack(mt).catch(() => {}))
+      }
     } catch { /* cancelled */ }
   }
   const say = async () => { const body = text.trim(); if (!body) return; setText(''); api.post(`/meetings/${mid}/messages`, { body }).then(poll).catch(e => toast(e.message)) }
@@ -245,9 +284,20 @@ export default function MeetingRoom({ me }: { me: User }) {
     const pr = peers.current.get(`${p.id}:${p.sid}`), vt = pr?.stream.getVideoTracks()[0]
     tiles.push({ key: `${p.id}:${p.sid}`, name: p.name, color: p.pastel_color, stream: pr?.stream || null, cam: !!vt && !vt.muted && vt.readyState === 'live', st: pr ? pr.pc.connectionState : 'new' })
   }
+  useEffect(() => {
+    if (!adding) return
+    const t = setTimeout(() => api.get<{ people: User[] }>(`/people?q=${encodeURIComponent(q)}&limit=12`).then(r => setFound(((r as any).people || r) as User[])).catch(() => {}), 200)
+    return () => clearTimeout(t)
+  }, [adding, q])
+  const addPeople = async () => {
+    if (!picked.length) return
+    try { const r = await api.post<{ added: number }>(`/meetings/${mid}/invite`, { user_ids: picked }); toast(r.added ? `Calling ${r.added} ${r.added === 1 ? 'person' : 'people'}…` : 'They are already in the call') ; setPicked([]); setAdding(false); setQ('') }
+    catch (e: any) { toast(e.message) }
+  }
   const closeSide = () => setSide('')
   const openSide = (s: 'chat' | 'people') => { setSide(side === s ? '' : s); if (s === 'chat') setUnread(0) }
 
+  callRoomRef.current = isCallRoom
   const calling = isCall && !answered
   useEffect(() => { if (isCall && tiles.length > 1) setAnswered(true) }, [tiles.length])
   useEffect(() => {
@@ -279,7 +329,7 @@ export default function MeetingRoom({ me }: { me: User }) {
   const n = tiles.length
   return <div className="room">
     <div className="room-top">
-      <b>{meeting?.title || 'Meeting'}</b><span className="muted">{fmtDur(secs)} · {parts.length} in the room</span>
+      <b>{meeting?.title || 'Meeting'}</b><span className="muted">{fmtDur(secs)} · {parts.length} in the {isCallRoom ? 'call' : 'room'}</span>
       {recBy && <span className="recbadge"><i /> {recBy === me.id ? 'You are recording' : `${recName || 'Someone'} is recording`}</span>}
     </div>
     <div className="room-main">
@@ -292,7 +342,17 @@ export default function MeetingRoom({ me }: { me: User }) {
       </div>
       {side && <aside className="room-side">
         <div className="info-top"><h3>{side === 'chat' ? 'Meeting chat' : 'People'}</h3><button className="icon-btn" aria-label="Close" onClick={closeSide}><Icon n="x" size={18} /></button></div>
-        {side === 'people' ? <div className="plist" style={{ padding: 8 }}>{parts.map(p => <div key={p.id} className="prow"><Ava p={p} size={34} /><span><b>{p.name}{p.id === me.id && ' (you)'}</b><small>{p.title || 'User'}</small></span></div>)}</div> : <>
+        {side === 'people' ? <div className="plist" style={{ padding: 8 }}>
+          {parts.map(p => <div key={p.id} className="prow"><Ava p={p} size={34} /><span><b>{p.name}{p.id === me.id && ' (you)'}</b><small>{p.title || 'User'}</small></span></div>)}
+          <button className="btn" style={{ margin: '10px 0' }} onClick={() => setAdding(a => !a)}><Icon n="userplus" size={16} /> Add people</button>
+          {adding && <div>
+            <input value={q} placeholder="Search by name" autoFocus onChange={e => setQ(e.target.value)} style={{ width: '100%', marginBottom: 6 }} />
+            {found.filter(f => f.id !== me.id && !parts.some(p => p.id === f.id)).map(f => <label key={f.id} className="prow" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={picked.includes(f.id)} onChange={() => setPicked(v => v.includes(f.id) ? v.filter(i => i !== f.id) : [...v, f.id])} />
+              <Ava p={f} size={30} /><span><b>{f.name}</b><small>{f.title || 'User'}</small></span></label>)}
+            <button className="btn" disabled={!picked.length} onClick={addPeople}>Call {picked.length || ''} selected</button>
+          </div>}
+        </div> : <>
           <div className="rchat">{!msgs.length && <div className="empty">Messages here are visible to everyone in the meeting.</div>}
             {msgs.map(m => <div key={m.id} className={'rmsg' + (m.user_id === me.id ? ' mine' : '')}><b>{m.user_id === me.id ? 'You' : m.name}</b><span>{m.body}</span></div>)}</div>
           <div className="cin" style={{ padding: 8 }}><input value={text} placeholder="Type a message" onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && say()} /><button className="btn send" aria-label="Send" disabled={!text.trim()} onClick={say}><Icon n="send" size={18} /></button></div></>}
@@ -301,10 +361,25 @@ export default function MeetingRoom({ me }: { me: User }) {
     <div className="room-bar">
       <button className={'rbtn' + (micOn ? '' : ' off')} onClick={toggleMic} aria-label={micOn ? 'Mute' : 'Unmute'} title={micOn ? 'Mute' : 'Unmute'}><Icon n={micOn ? 'mic' : 'micoff'} /></button>
       <button className={'rbtn' + (camOn ? '' : ' off')} onClick={toggleCam} aria-label={camOn ? 'Turn camera off' : 'Turn camera on'} title="Camera"><Icon n={camOn ? 'video' : 'videooff'} /></button>
+      {picker && <div className="modal-bg" onClick={() => setPicker(null)} style={{ position: 'fixed', inset: 0, background: '#0009', zIndex: 60, display: 'grid', placeItems: 'center' }}>
+        <div onClick={e => e.stopPropagation()} style={{ background: '#242424', color: '#fff', borderRadius: 12, padding: 18, width: 'min(760px, 94vw)', maxHeight: '86vh', overflow: 'auto' }}>
+          <b style={{ fontSize: 17 }}>Share your screen</b>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10, margin: '12px 0' }}>
+            {picker.map(x => <button key={x.id} onClick={() => setPickId(x.id)} style={{ background: pickId === x.id ? '#5b1a3a' : '#333', border: pickId === x.id ? '2px solid #d4a017' : '2px solid transparent', borderRadius: 8, padding: 6, color: '#fff', textAlign: 'left', cursor: 'pointer' }}>
+              {x.thumb ? <img src={x.thumb} alt="" style={{ width: '100%', borderRadius: 4, display: 'block' }} /> : <div style={{ height: 100 }} />}
+              <div style={{ fontSize: 12, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.screen ? '🖥 ' : ''}{x.name}</div></button>)}
+          </div>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 14 }}><input type="checkbox" checked={withAudio} onChange={e => setWithAudio(e.target.checked)} /> Share computer sound <small style={{ opacity: .7 }}>(use headphones to avoid echo)</small></label>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+            <button className="btn" onClick={() => setPicker(null)}>Cancel</button>
+            <button className="btn primary" disabled={!pickId} onClick={() => { const id = pickId; setPicker(null); startShare(withAudio, id) }}>Share</button>
+          </div>
+        </div></div>}
       <button className={'rbtn' + (sharing ? ' on' : '')} onClick={share} aria-label="Share screen" title="Share screen"><Icon n="screen" /></button>
       <button className={'rbtn' + (recording ? ' rec' : '')} disabled={saving || (!!recBy && recBy !== me.id)} onClick={toggleRec} aria-label={recording ? 'Stop recording' : 'Record'} title={recBy && recBy !== me.id ? `${recName} is recording` : recording ? 'Stop recording' : 'Record'}><Icon n={recording ? 'stop' : 'record'} /></button>
       <button className={'rbtn' + (side === 'chat' ? ' on' : '')} onClick={() => openSide('chat')} aria-label="Chat" title="Chat"><Icon n="chat" />{unread > 0 && <em>{unread}</em>}</button>
       <button className={'rbtn' + (side === 'people' ? ' on' : '')} onClick={() => openSide('people')} aria-label="People" title="People"><Icon n="users" /></button>
+      {isCallRoom && <button className="rbtn" onClick={() => { setSide('people'); setAdding(true) }} aria-label="Add people" title="Add people"><Icon n="userplus" /></button>}
       <button className="rbtn end" onClick={leave} disabled={saving} aria-label="Leave" title="Leave"><Icon n="hangup" /></button>
     </div>
     {saving && <div className="room-saving">Saving the recording…</div>}

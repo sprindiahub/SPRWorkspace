@@ -449,7 +449,7 @@ def sweep_missed():
     n = datetime.utcnow()
     for r in q("""SELECT mt.id,mt.title,us.name AS who,a.user_id FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id
                   JOIN users us ON us.id=mt.organizer_id
-                  WHERE mt.instant=1 AND mt.cancelled=0 AND a.response='pending' AND mt.start_at<:old AND mt.start_at>:lim
+                  WHERE mt.instant=1 AND mt.cancelled=0 AND a.response='pending' AND COALESCE(a.invited_at,mt.start_at)<:old AND COALESCE(a.invited_at,mt.start_at)>:lim
                   AND NOT EXISTS (SELECT 1 FROM call_missed k WHERE k.meeting_id=mt.id AND k.user_id=a.user_id) LIMIT 50""",
                  old=n - timedelta(seconds=45), lim=n - timedelta(hours=12)):
         try:
@@ -477,13 +477,14 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
     items, calls = [], []
     cx = q1("SELECT COALESCE(MAX(id),0) AS n FROM meetings")["n"]
     ringing = [r["id"] for r in q("""SELECT mt.id FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
-                  WHERE mt.instant=1 AND mt.cancelled=0 AND mt.ended_at IS NULL AND a.response='pending' AND mt.organizer_id<>:u AND mt.start_at>=:t
-                  AND (mt.start_at>=:g OR EXISTS (SELECT 1 FROM meeting_presence p WHERE p.meeting_id=mt.id AND p.user_id=mt.organizer_id AND p.last_seen>=:f))""",
+                  WHERE mt.instant=1 AND mt.cancelled=0 AND mt.ended_at IS NULL AND a.response='pending' AND mt.organizer_id<>:u AND COALESCE(a.invited_at,mt.start_at)>=:t
+                  AND (COALESCE(a.invited_at,mt.start_at)>=:g OR EXISTS (SELECT 1 FROM meeting_presence p WHERE p.meeting_id=mt.id AND p.last_seen>=:f))""",
                   u=u["id"], t=now - timedelta(seconds=45), g=now - timedelta(seconds=15), f=now - timedelta(seconds=15))]
     if call >= 0 and st != "dnd":   # someone just started a meeting with this person in it: ring
         for r in q("""SELECT mt.id,mt.title,us.name AS who FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
                       JOIN users us ON us.id=mt.organizer_id
-                      WHERE mt.id>:a AND mt.cancelled=0 AND mt.organizer_id<>:u AND mt.start_at>=:t AND mt.start_at<=:n
+                      WHERE ((mt.id>:a AND mt.start_at>=:t AND mt.start_at<=:n) OR (a.invited_at>=:t AND a.invited_at<=:n AND a.response='pending' AND mt.ended_at IS NULL))
+                      AND mt.cancelled=0 AND mt.organizer_id<>:u
                       ORDER BY mt.id LIMIT 3""", u=u["id"], a=call, t=now - timedelta(seconds=90), n=now + timedelta(seconds=5)):
             au = (r["title"] or "").startswith("Audio call")
             calls.append({"id": r["id"], "title": r["title"], "who": r["who"], "audio": au, "path": f'/meet/{r["id"]}' + ("?audio=1" if au else "")})

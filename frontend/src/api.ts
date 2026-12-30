@@ -29,7 +29,7 @@ export type Notif = { id: number; task_id: number | null; chat_id?: number | nul
 export type Attendee = Person & { response: 'pending' | 'accepted' | 'declined' }
 export type Meeting = {
   id: number; title: string; description: string | null; start_at: string; end_at: string; organizer_id: number; organizer_name: string
-  chat_id: number | null; chat_name?: string; recurrence: 'none' | 'daily' | 'weekly' | 'monthly'; repeat_until: string | null; cancelled: boolean; live: number
+  chat_id: number | null; chat_name?: string; recurrence: 'none' | 'daily' | 'weekly' | 'monthly'; repeat_until: string | null; cancelled: boolean; live: number; instant?: boolean
   my_response?: 'pending' | 'accepted' | 'declined' | 'organizer' | null; attendee_count?: number; attendees?: Attendee[]
   recordings?: { id: number; seconds: number | null; size: number | null; created_at: string; by_name: string }[]; recording_by?: number | null
 }

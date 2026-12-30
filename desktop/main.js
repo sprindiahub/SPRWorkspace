@@ -1,5 +1,5 @@
 // SPR Workspace desktop shell: tray icon, close-to-tray, unread badge, start with Windows.
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, session, dialog, safeStorage, net } = require('electron')
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, session, dialog, safeStorage, net, desktopCapturer, screen } = require('electron')
 const fs = require('fs'), path = require('path')
 const { autoUpdater } = require('electron-updater')
 
@@ -66,6 +66,29 @@ autoUpdater.on('update-available', info => setUpd({ state: 'available', version:
 autoUpdater.on('download-progress', p => { setUpd({ state: 'downloading', percent: Math.round(p.percent) }); if (win) win.setProgressBar(p.percent / 100) })
 autoUpdater.on('error', () => { if (upd.state === 'checking' || upd.state === 'downloading') setUpd({ state: 'error' }) })
 autoUpdater.on('update-downloaded', () => { if (win) win.setProgressBar(-1); setUpd({ state: 'installing' }); quitting = true; setTimeout(() => autoUpdater.quitAndInstall(false, true), 800) })
+// Screen sharing: the page shows its own picker (screens + windows), then asks for the chosen source.
+let pendingShare = null
+ipcMain.handle('screen:sources', async () => {
+  const primary = screen.getPrimaryDisplay().id, disp = screen.getAllDisplays()
+  const src = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 360, height: 210 }, fetchWindowIcons: false })
+  let n = 0
+  return src.map(x => {
+    const isScreen = x.id.startsWith('screen:'), d = disp.find(k => String(k.id) === String(x.display_id))
+    const label = isScreen ? `Screen ${++n}${d ? ` (${d.size.width}×${d.size.height}${d.id === primary ? ', main' : ''})` : ''}` : x.name
+    return { id: x.id, name: label, screen: isScreen, thumb: x.thumbnail.isEmpty() ? '' : x.thumbnail.toDataURL() }
+  }).sort((a, b) => (b.screen - a.screen) || a.name.localeCompare(b.name, undefined, { numeric: true }))
+})
+ipcMain.handle('screen:pick', (_e, id, audio) => { pendingShare = { id, audio: !!audio }; setTimeout(() => { pendingShare = null }, 15000); return true })
+session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
+  const p = pendingShare; pendingShare = null
+  if (!p) return cb({})
+  desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } }).then(list => {
+    const v = list.find(x => x.id === p.id)
+    if (!v) return cb({})
+    cb(p.audio ? { video: v, audio: 'loopback' } : { video: v })
+  }).catch(() => cb({}))
+})
+
 ipcMain.handle('upd:get', () => upd)
 ipcMain.handle('upd:check', () => { checkUpdate(true); return upd })
 ipcMain.handle('upd:install', () => { if (upd.state === 'available') { setUpd({ state: 'downloading', percent: 0 }); autoUpdater.downloadUpdate().catch(() => setUpd({ state: 'error' })) } return upd })

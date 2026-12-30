@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## Web 2.7 / Desktop 1.3.3
+- Calls: the person who answers now sends and receives video and audio (the answering side's tracks were never attached to the negotiated connection).
+- Calls behave like phone calls: with two people, whoever hangs up ends it for both; with three or more the rest carry on until one person is left. Meetings are unchanged.
+- "Add people" in a call (toolbar and People panel): search, pick, and they ring like a new call (desktop toast, push, ring popup, missed call if unanswered).
+- Screen sharing: desktop app shows a picker with every screen (dual monitors, labelled with size and main) and every open window, with live thumbnails, plus "Share computer sound" (mixed with the mic). Browsers use their own picker, now with sound option. Previously the desktop app could not share at all.
+
 ## Desktop 1.3.2 - Update check on focus
 - The desktop app also checks for a new version whenever its window is brought forward (at most every 5 minutes), so the Updates button shows the amber dot sooner. Also serves as the end-to-end test of the in-app Update now flow.
 
