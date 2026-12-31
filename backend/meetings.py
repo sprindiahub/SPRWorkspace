@@ -87,7 +87,7 @@ def _organizer_or_sa(mt: dict, u: dict):
 
 
 def _attendees(mid: int) -> List[dict]:
-    return q("""SELECT a.user_id AS id, a.response, us.name, us.username, us.email, us.pastel_color, us.title
+    return q("""SELECT a.user_id AS id, a.response, us.name, us.username, us.email, us.pastel_color, us.title, us.photo
                 FROM meeting_attendees a JOIN users us ON us.id=a.user_id WHERE a.meeting_id=:m ORDER BY us.name""", m=mid)
 
 
@@ -297,6 +297,31 @@ def status(ids: str = "", u: dict = Depends(m.signed_in)):
                                "seconds": int((mt["ended_at"] - mt["call_started_at"]).total_seconds()) if mt["ended_at"] and mt["call_started_at"] else 0,
                                "live": live, "recordings": recs})
     return {"status": out}
+
+@router.get("/api/calls")
+def call_history(u: dict = Depends(m.signed_in)):
+    """Teams-style call history: calls I placed or was rung for, newest first."""
+    rows = q("""SELECT DISTINCT mt.id FROM meetings mt
+                LEFT JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
+                WHERE mt.instant=1 AND mt.cancelled=0 AND (mt.organizer_id=:u OR a.id IS NOT NULL)
+                ORDER BY mt.id DESC LIMIT 100""", u=u["id"])
+    out = []
+    for r in rows:
+        mt = q1("SELECT * FROM meetings WHERE id=:i", i=r["id"])
+        ppl = [a for a in _attendees(mt["id"]) if a["id"] != u["id"]]
+        if mt["organizer_id"] != u["id"]:
+            org = q1("SELECT id,name,username,email,pastel_color,title,photo FROM users WHERE id=:i", i=mt["organizer_id"])
+            if org:
+                ppl.insert(0, org)
+        mine = mt["organizer_id"] == u["id"]
+        missed = bool(q1("SELECT 1 AS x FROM call_missed WHERE meeting_id=:m AND user_id=:u", m=mt["id"], u=u["id"]))
+        start = mt["call_started_at"] or mt["start_at"]
+        secs = int((mt["ended_at"] - mt["call_started_at"]).total_seconds()) if mt["ended_at"] and mt["call_started_at"] else 0
+        out.append(m.clean_deep({"id": mt["id"], "direction": "outgoing" if mine else ("missed" if missed else "incoming"),
+                                 "title": mt["title"], "start_at": start, "seconds": secs, "live": mt["ended_at"] is None and bool(mt["had_joined"]),
+                                 "chat_id": mt["chat_id"], "people": ppl[:4], "count": len(ppl)}))
+    return {"calls": out}
+
 
 
 @router.get("/api/meetings")

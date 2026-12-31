@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, auth, isSA, roleLabel, User } from './api'
 import { Icon } from './icons'
-import { Ava, Err, Toaster, setPhotos } from './ui'
+import { Ava, Err, Toaster, setPhotos, toast } from './ui'
 import Profile from './pages/Profile'
 import Dashboard from './pages/Dashboard'
 import Workspace from './pages/Workspace'
@@ -15,7 +15,8 @@ import Admin from './pages/Admin'
 import CalendarPage from './pages/Calendar'
 import MeetingRoom from './pages/MeetingRoom'
 import IncomingCall from './IncomingCall'
-import Prefs, { statusColor, pushPrefs } from './Prefs'
+import Prefs, { statusColor, pushPrefs, STATUSES } from './Prefs'
+import CallsPage from './pages/Calls'
 import { UpdateButton, UpdatePanel, useUpdate } from './Updater'
 import { enablePush } from './push'
 import './styles.css'
@@ -52,8 +53,28 @@ function TasksBar() {
   return <div className="chiprow" style={{ padding: '14px 32px 0' }}>{items.map(([to, l]) => <NavLink key={to} to={to} className={({ isActive }) => 'fchip' + (isActive ? ' on' : '')}>{l}</NavLink>)}</div>
 }
 
+function ProfileMenu({ user, status, onStatus, onProfile, onPrefs, onOut, onClose }: { user: User; status: string; onStatus: (s: string) => void; onProfile: () => void; onPrefs: () => void; onOut: () => void; onClose: () => void }) {
+  const [open, setOpen] = useState(false)
+  const set = (k: string, minutes: number | null = null) => api.put('/me/status', { status: k, minutes: k === 'available' ? null : minutes }).then(() => onStatus(k)).catch(() => {})
+  const cur = STATUSES.find(x => x.k === status) || STATUSES[0]
+  return <><div className="pmenu-bg" onClick={onClose} /><div className="pmenu" role="menu">
+    <div className="pmenu-top"><b style={{ fontSize: 13 }}>SPR Workspace</b><button onClick={() => { onClose(); onOut() }}>Sign out</button></div>
+    <div className="pmenu-me">
+      <button className="pmenu-ava" aria-label="Change or add profile picture" title="Change or add profile picture" onClick={() => { onClose(); onProfile() }}><Ava p={user} size={84} /><i><Icon n="edit" size={22} /></i></button>
+      <b>{user.name}</b><small>{user.email || user.username}</small>
+      <button className="pmenu-top" style={{ padding: 0 }} onClick={() => { onClose(); onProfile() }}><span style={{ color: 'var(--maroon2)', fontSize: 13 }}>View account</span></button>
+    </div>
+    <button className="pmenu-row" onClick={() => setOpen(!open)}><i className="pf-dot" style={{ background: cur.color }} /><span className="grow">{cur.label}</span><Icon n="chevdown" size={14} style={{ transform: open ? 'rotate(180deg)' : undefined }} /></button>
+    <div className={'pmenu-sub' + (open ? ' on' : '')}>{STATUSES.map(x => <button key={x.k} className="pmenu-row" onClick={() => { set(x.k, 60 * 8); setOpen(false) }}><i className="pf-dot" style={{ background: x.color }} />{x.label}{status === x.k && <Icon n="check" size={14} />}</button>)}</div>
+    <button className="pmenu-row" onClick={() => { set(status === 'dnd' ? 'available' : 'dnd', 60); toast(status === 'dnd' ? 'Notifications back on' : 'Notifications paused for 1 hour') ; onClose() }}><Icon n="bell" size={18} /><span className="grow">{status === 'dnd' ? 'Resume notifications' : 'Pause notifications'}</span></button>
+    <button className="pmenu-row" onClick={() => { onClose(); onPrefs() }}><Icon n="settings" size={18} /><span className="grow">Status, ringtone and sounds</span></button>
+    <hr />
+    <button className="pmenu-row" onClick={() => { onClose(); onOut() }}><Icon n="userplus" size={18} /><span className="grow">Add another account</span></button>
+  </div></>
+}
+
 function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser: (u: User) => void }) {
-  const [prof, setProf] = useState(false)
+  const [prof, setProf] = useState(false), [pmenu, setPmenu] = useState(false)
   useEffect(() => { const f = () => api.get<Record<string, string>>('/people/photos').then(setPhotos).catch(() => {}); f(); const t = setInterval(f, 60000); return () => clearInterval(t) }, [])
   const [more, setMore] = useState(false), [dark, setDark] = useState(dark0), [unread, setUnread] = useState(0), [chatUnread, setChatUnread] = useState(0)
   const nav = useNavigate(), loc = useLocation()
@@ -95,7 +116,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
   const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
   const out = () => { (window as any).sprDesktop?.auth?.(''); auth.clear(); onOut(); nav('/') }
-  const full = /^\/(chat|teams|calendar)/.test(loc.pathname)
+  const full = /^\/(chat|teams|calendar|calls)/.test(loc.pathname)
   const task = /^\/(tasks|workspace|archive)/.test(loc.pathname)
   const item = (to: string, label: string, icon: string, badge?: number) =>
     <NavLink to={to} className={({ isActive }) => (isActive || (to === '/tasks' && task) ? 'active' : '')}><span style={{ position: 'relative', display: 'grid' }}><Icon n={icon as any} size={22} />{!!badge && <em>{badge > 99 ? '99+' : badge}</em>}</span>{label}</NavLink>
@@ -106,19 +127,19 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       {item('/notifications', 'Activity', 'activity', unread)}
       {item('/chat', 'Chat', 'chat', chatUnread)}
       {item('/calendar', 'Calendar', 'calendar')}
+      {item('/calls', 'Calls', 'phone')}
       {item('/teams', 'Teams', 'users')}
       {item('/tasks', 'Tasks', 'check')}
       {isSA(user) && item('/admin', 'Admin', 'settings')}
       <span className="grow" />
       {hasDesk && <a className="ri" title="Download the Windows desktop app" href="/downloads/desktop" download><Icon n="install" size={20} />Desktop</a>}
       <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
-      <button className="ri" title="Sign out" onClick={out}><Icon n="logout" size={20} />Sign out</button>
-      <button className="ri" title="Status and sounds" onClick={() => setShowPrefs(true)}><span className="st-dot" style={{ background: statusColor(status) }} /><Icon n="bell" size={20} />Status</button>
       <UpdateButton u={upd} onOpen={() => setShowUpd(true)} />
-      <button className="ri" title="My profile" onClick={() => setProf(true)} style={{ marginTop: 6 }}><Ava p={user} size={40} /></button>
+      <button className="ri" title={user.name} onClick={() => setPmenu(!pmenu)} style={{ marginTop: 6, position: 'relative' }}><Ava p={user} size={40} /><span className="st-dot" style={{ background: statusColor(status), position: 'absolute', right: 8, bottom: 4, width: 12, height: 12, border: '2px solid #3a0a2a' }} /></button>
     </aside>
     {showUpd && upd && <UpdatePanel u={upd} onClose={() => setShowUpd(false)} />}
     {showPrefs && <Prefs status={status} onStatus={setStatus} onClose={() => setShowPrefs(false)} />}
+    {pmenu && <ProfileMenu user={user} status={status} onStatus={setStatus} onProfile={() => setProf(true)} onPrefs={() => setShowPrefs(true)} onOut={out} onClose={() => setPmenu(false)} />}
     {prof && <Profile user={user} onUser={onUser} onClose={() => setProf(false)} />}
     {pushState === 'off' && <div className="pushbar"><Icon n="bell" size={18} /><span>Get a ring for calls and an alert for messages, even when the app is closed.</span><button className="btn sm" onClick={turnOn}>Turn on</button><button className="icon-btn" aria-label="Dismiss" onClick={() => setPushState('dismissed')}><Icon n="x" size={16} /></button></div>}
     <main className={full ? 'fill' : ''}>
@@ -131,6 +152,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
         <Route path="/teams/:id" element={<TeamsPage me={user} />} />
         <Route path="/calendar" element={<CalendarPage me={user} />} />
         <Route path="/calendar/:id" element={<CalendarPage me={user} />} />
+        <Route path="/calls" element={<CallsPage me={user} />} />
         <Route path="/meet/:id" element={<MeetingRoom me={user} />} />
         <Route path="/tasks" element={<Dashboard />} />
         <Route path="/workspace" element={<Workspace user={user} />} />
@@ -153,6 +175,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       <div className="row" style={{ gap: 12, marginBottom: 6 }} onClick={() => { setMore(false); setProf(true) }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
       <button className="sheet-item" onClick={() => { setMore(false); setProf(true) }}><Icon n="user" size={18} /> My profile</button>
       <button className="sheet-item" onClick={() => { setMore(false); setShowPrefs(true) }}><i className="pf-dot" style={{ background: statusColor(status) }} /> Status and sounds</button>
+      <button className="sheet-item" onClick={() => { setMore(false); nav('/calls') }}><Icon n="phone" size={18} /> Calls</button>
       <button className="sheet-item" onClick={() => { setMore(false); nav('/teams') }}><Icon n="users" size={18} /> Teams</button>
       {isSA(user) && <button className="sheet-item" onClick={() => { setMore(false); nav('/admin') }}><Icon n="settings" size={18} /> Admin console</button>}
       {!isStandalone() && <button className="sheet-item" onClick={() => { setMore(false); install() }}><Icon n="install" size={18} /> Add to home screen</button>}

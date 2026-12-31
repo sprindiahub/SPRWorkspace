@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## Web 2.9 - Teams-style Calendar, Calls and profile menu
+- Calendar rebuilt like Teams: mini-month with the current week highlighted, My calendars, Today / prev / next, Day / Work week / Week views, hourly time grid with half-hour lines, current-time line, overlapping events side by side, double-click a slot to create an event, Meet now and New (with menu).
+- New event window: title, attendees, date and time, repeat, share in a chat, meeting link, details, and a Scheduler day panel showing busy blocks and the chosen slot.
+- New Calls page (`/calls`, new rail item): dial by name, history with All / Missed / Incoming / Outgoing, call-back, and Speed dial. Backed by new `GET /api/calls`.
+- Profile menu on the avatar: change photo, status, pause notifications, status and sounds, sign out, add another account. Sign out and Status buttons moved into it.
+
 ## Web 2.8 / Desktop 1.3.5
 - Calls: remote sound now plays through a dedicated audio element per person (was tied to the video tile), the remote stream is rebuilt on every new track, and the desktop app allows audio without a prior click. Fixes the caller not hearing the receiver.
 - Calls: camera tiles always render the video and only overlay the avatar when the camera is off; 1:1 calls are full-screen with your own camera as a small corner preview.

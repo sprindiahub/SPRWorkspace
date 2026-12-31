@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, ChatItem, fmtClock, fmtDur, fmtSize, Meeting, PersonHit, qs, toLocalInput, User } from '../api'
 import { Icon } from '../icons'
@@ -25,45 +25,82 @@ function PeoplePicker({ me, value, onChange }: { me: User; value: PersonHit[]; o
   </div>
 }
 
-function MeetingForm({ me, init, day, onClose, onSaved }: { me: User; init?: Meeting; day: Date; onClose: () => void; onSaved: (id: number) => void }) {
-  const base = useMemo(() => { const d = new Date(day); const n = new Date(); d.setHours(n.getHours() + 1, 0, 0, 0); return d }, [day])
+const HOUR = 52
+const pad = (n: number) => String(n).padStart(2, '0')
+const dstr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const tstr = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
+const at = (ds: string, ts: string) => new Date(`${ds}T${ts}`)
+
+function MiniDay({ events, date, from, to }: { events: Meeting[]; date: string; from: Date; to: Date }) {
+  const day = events.filter(m => dstr(new Date(m.start_at)) === date)
+  const top = (d: Date) => ((d.getHours() * 60 + d.getMinutes()) / 60) * 40
+  const first = Math.max(0, Math.min(from.getHours(), 8) - 1)
+  return <div className="sched-body" ref={el => { if (el) el.scrollTop = first * 40 }}>
+    <div className="sched-in">
+      {Array.from({ length: 24 }, (_, h) => <div key={h} className="sched-h" style={{ top: h * 40 }}><span>{h === 0 ? '' : new Date(2000, 0, 1, h).toLocaleTimeString('en-IN', { hour: 'numeric', hour12: true })}</span></div>)}
+      {day.map(m => { const s = new Date(m.start_at), e = new Date(m.end_at); return <div key={m.id + m.start_at} className="sched-ev busy" style={{ top: top(s), height: Math.max(18, top(e) - top(s)) }}>{m.title}</div> })}
+      <div className="sched-ev sel" style={{ top: top(from), height: Math.max(18, top(to) - top(from)) }} />
+    </div>
+  </div>
+}
+
+function MeetingForm({ me, init, day, events, onClose, onSaved }: { me: User; init?: Meeting; day: Date; events: Meeting[]; onClose: () => void; onSaved: (id: number) => void }) {
+  const base = useMemo(() => { const d = new Date(day); if (sameDay(d, new Date())) { const n = new Date(); d.setHours(n.getMinutes() > 30 ? n.getHours() + 1 : n.getHours(), n.getMinutes() > 30 ? 0 : 30, 0, 0) } else d.setHours(10, 0, 0, 0); return d }, [day])
+  const s0 = init ? new Date(init.start_at) : base, e0 = init ? new Date(init.end_at) : new Date(base.getTime() + 1800000)
   const [title, setTitle] = useState(init?.title || ''), [desc, setDesc] = useState(init?.description || '')
-  const [start, setStart] = useState(toLocalInput(init ? new Date(init.start_at) : base)), [end, setEnd] = useState(toLocalInput(init ? new Date(init.end_at) : new Date(base.getTime() + 3600000)))
+  const [date, setDate] = useState(dstr(s0)), [st, setSt] = useState(tstr(s0)), [et, setEt] = useState(tstr(e0))
   const [rep, setRep] = useState(init?.recurrence || 'none'), [until, setUntil] = useState(init?.repeat_until ? init.repeat_until.slice(0, 10) : '')
   const [people, setPeople] = useState<PersonHit[]>((init?.attendees || []).filter(a => a.id !== init?.organizer_id) as PersonHit[]), [chatId, setChatId] = useState<string>(init?.chat_id ? String(init.chat_id) : '')
-  const [chats, setChats] = useState<ChatItem[]>([]), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const [chats, setChats] = useState<ChatItem[]>([]), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [sched, setSched] = useState(true)
   useEffect(() => { api.get<{ chats: ChatItem[] }>('/chats').then(r => setChats(r.chats.filter(c => !c.removed))).catch(() => {}) }, [])
+  const from = at(date, st), to = at(date, et)
+  const onStart = (v: string) => { setSt(v); const s = at(date, v); if (!isNaN(+s) && at(date, et) <= s) setEt(tstr(new Date(+s + 1800000))) }
   const save = async () => {
     setErr('')
-    if (!title.trim()) return setErr('Give the meeting a title')
+    if (!title.trim()) return setErr('Add a title')
+    if (isNaN(+from) || isNaN(+to) || to <= from) return setErr('The end time must be after the start time')
     setBusy(true)
     try {
       const body = {
-        title, description: desc, start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString(), attendee_ids: people.map(p => p.id),
+        title, description: desc, start_at: from.toISOString(), end_at: to.toISOString(), attendee_ids: people.map(p => p.id),
         chat_id: chatId ? +chatId : null, recurrence: rep, repeat_until: rep !== 'none' && until ? new Date(until + 'T23:59').toISOString() : null,
       }
       const r = init ? await api.put<{ meeting: Meeting }>(`/meetings/${init.id}`, body) : await api.post<{ meeting: Meeting }>('/meetings', body)
-      toast(init ? 'Meeting updated' : 'Meeting scheduled'); onSaved(r.meeting.id)
+      toast(init ? 'Event updated' : 'Event saved'); onSaved(r.meeting.id)
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
-  return <Modal title={init ? 'Edit meeting' : 'Schedule a meeting'} onClose={onClose}>
-    <Err e={err} />
-    <label>Title<input value={title} onChange={e => setTitle(e.target.value)} placeholder="Weekly review" autoFocus /></label>
-    <div className="grid2">
-      <label>Starts<input type="datetime-local" value={start} onChange={e => { setStart(e.target.value); const s = new Date(e.target.value); if (!isNaN(+s) && new Date(end) <= s) setEnd(toLocalInput(new Date(+s + 3600000))) }} /></label>
-      <label>Ends<input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>
+  return <div className="modal-bg" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="evmodal">
+      <div className="ev-head"><b>{init ? 'Edit event' : 'New event'}</b><button className="icon-btn" aria-label="Close" onClick={onClose}><Icon n="x" size={18} /></button></div>
+      <div className="ev-bar">
+        <span className="ev-tab on"><Icon n="calendar" size={15} /> Event</span>
+        <span className="ev-pill"><i className="pf-dot" style={{ background: '#c4314b' }} /> Busy</span>
+        <span className="ev-pill"><Icon n="bell" size={14} /> 15 min before</span>
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={onClose}>Discard</button>
+        <button className="btn sm" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+      </div>
+      <div className="ev-main">
+        <div className="ev-form">
+          <Err e={err} />
+          <input className="ev-title" value={title} onChange={e => setTitle(e.target.value)} placeholder="Add title" autoFocus />
+          <div className="ev-row"><Icon n="users" size={18} /><div className="ev-fill"><PeoplePicker me={me} value={people} onChange={setPeople} /></div></div>
+          <div className="ev-row"><Icon n="clock" size={18} /><div className="ev-fill ev-when">
+            <input type="date" value={date} onChange={e => setDate(e.target.value)} />
+            <input type="time" value={st} onChange={e => onStart(e.target.value)} /><span>–</span><input type="time" value={et} onChange={e => setEt(e.target.value)} />
+            <button type="button" className="btn ghost sm" onClick={() => setSched(!sched)}><Icon n="grid" size={14} /> Scheduler</button></div></div>
+          <div className="ev-row"><Icon n="repeat" size={18} /><div className="ev-fill ev-when">
+            <select value={rep} onChange={e => setRep(e.target.value as any)}>{Object.entries(REPEAT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+            {rep !== 'none' && <><span>until</span><input type="date" value={until} onChange={e => setUntil(e.target.value)} /></>}</div></div>
+          <div className="ev-row"><Icon n="chat" size={18} /><div className="ev-fill"><select value={chatId} onChange={e => setChatId(e.target.value)}><option value="">Share in a chat (optional)</option>{chats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div></div>
+          <div className="ev-row"><Icon n="video" size={18} /><div className="ev-fill ev-meet"><span><b>SPR Workspace meeting</b><small>A join link is added automatically. Everyone invited can join with video and audio.</small></span><i className="sw on" /></div></div>
+          <div className="ev-row top"><Icon n="edit" size={18} /><div className="ev-fill"><textarea rows={7} value={desc} onChange={e => setDesc(e.target.value)} placeholder="Type details for this new event" /></div></div>
+        </div>
+        {sched && <div className="ev-sched"><div className="sched-top"><b>{from.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}</b><small>{fmtClock(from.toISOString())} – {fmtClock(to.toISOString())}</small></div>
+          <MiniDay events={events} date={date} from={from} to={to} /></div>}
+      </div>
     </div>
-    <div className="grid2">
-      <label>Repeat<select value={rep} onChange={e => setRep(e.target.value as any)}>{Object.entries(REPEAT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-      {rep !== 'none' && <label>Repeat until<input type="date" value={until} onChange={e => setUntil(e.target.value)} /></label>}
-    </div>
-    <label>People to invite</label>
-    <PeoplePicker me={me} value={people} onChange={setPeople} />
-    <label>Share in a chat (invites its members and posts the join link)
-      <select value={chatId} onChange={e => setChatId(e.target.value)}><option value="">Do not share in a chat</option>{chats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-    <label>Details<textarea rows={3} value={desc} onChange={e => setDesc(e.target.value)} placeholder="Agenda, links, notes" /></label>
-    <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={busy} onClick={save}>{init ? 'Save changes' : 'Schedule'}</button></div>
-  </Modal>
+  </div>
 }
 
 function Detail({ id, me, onClose, onEdit, onChanged }: { id: number; me: User; onClose: () => void; onEdit: (m: Meeting) => void; onChanged: () => void }) {
@@ -108,55 +145,99 @@ function Detail({ id, me, onClose, onEdit, onChanged }: { id: number; me: User; 
   </Modal>
 }
 
+type View = 'work' | 'week' | 'day'
+const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
+const mondayOf = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x }
+const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString('en-IN', { hour: 'numeric', hour12: true })
+
 export default function CalendarPage({ me }: { me: User }) {
   const nav = useNavigate(), { id } = useParams()
-  const [month, setMonth] = useState(() => { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d })
-  const [sel, setSel] = useState(new Date()), [list, setList] = useState<Meeting[]>([]), [form, setForm] = useState<{ init?: Meeting } | null>(null), [openId, setOpenId] = useState<number | null>(id ? +id : null)
+  const narrow = typeof window !== 'undefined' && window.innerWidth < 769
+  const [anchor, setAnchor] = useState(new Date()), [view, setView] = useState<View>(narrow ? 'day' : 'work'), [side, setSide] = useState(!narrow)
+  const [list, setList] = useState<Meeting[]>([]), [form, setForm] = useState<{ init?: Meeting; day?: Date } | null>(null), [openId, setOpenId] = useState<number | null>(id ? +id : null)
+  const [showCal, setShowCal] = useState(true), [menu, setMenu] = useState<'' | 'view' | 'new'>(''), [now, setNow] = useState(new Date()), [mini, setMini] = useState(() => new Date())
   const range = useMemo(() => {
-    const first = new Date(month); const off = (first.getDay() + 6) % 7; first.setDate(first.getDate() - off)
-    const last = new Date(first); last.setDate(last.getDate() + 42); return { first, last }
-  }, [month])
-  const load = useCallback(() => api.get<{ meetings: Meeting[] }>('/meetings?' + qs({ from: range.first.toISOString(), to: range.last.toISOString() })).then(r => setList(r.meetings)).catch(() => {}), [range])
+    const first = new Date(mini.getFullYear(), mini.getMonth(), 1); first.setDate(first.getDate() - ((first.getDay() + 6) % 7))
+    const ws = mondayOf(anchor); const lo = ws < first ? ws : first
+    const hi = addDays(first, 42), we = addDays(ws, 7)
+    return { first, lo, hi: we > hi ? we : hi }
+  }, [mini, anchor])
+  const load = useCallback(() => api.get<{ meetings: Meeting[] }>('/meetings?' + qs({ from: range.lo.toISOString(), to: range.hi.toISOString() })).then(r => setList(r.meetings)).catch(() => {}), [range])
   useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) load() }, 30000); return () => clearInterval(t) }, [load])
   useEffect(() => { if (id) setOpenId(+id) }, [id])
-
-  const byDay = useMemo(() => { const mp = new Map<string, Meeting[]>(); list.forEach(m => { const k = dkey(new Date(m.start_at)); mp.set(k, [...(mp.get(k) || []), m]) }); return mp }, [list])
-  const cells = Array.from({ length: 42 }, (_, i) => { const d = new Date(range.first); d.setDate(d.getDate() + i); return d })
-  const today = new Date(), dayList = byDay.get(dkey(sel)) || []
-  const upcoming = list.filter(m => new Date(m.end_at).getTime() >= Date.now()).slice(0, 4)
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(t) }, [])
+  const body = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (body.current) body.current.scrollTop = Math.max(0, (new Date().getHours() - 2)) * HOUR }, [])
+  const go = (d: Date) => { setAnchor(d); setMini(d) }
+  const days = useMemo(() => { if (view === 'day') return [new Date(anchor)]; const m = mondayOf(anchor); return Array.from({ length: view === 'work' ? 5 : 7 }, (_, i) => addDays(m, i)) }, [anchor, view])
+  const step = (n: number) => go(addDays(anchor, view === 'day' ? n : 7 * n))
+  const label = days.length === 1 ? days[0].toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    : `${days[0].toLocaleDateString('en-IN', { month: 'long', day: 'numeric' })} – ${days[days.length - 1].toLocaleDateString('en-IN', { month: days[0].getMonth() === days[days.length - 1].getMonth() ? undefined : 'long', day: 'numeric', year: 'numeric' })}`
+  const shown = showCal ? list : []
+  const byDay = useMemo(() => { const mp = new Map<string, Meeting[]>(); shown.forEach(m => { const k = dkey(new Date(m.start_at)); mp.set(k, [...(mp.get(k) || []), m]) }); return mp }, [shown])
   const meetNow = async () => { try { const r = await api.post<{ meeting: Meeting }>('/meetings/instant', {}); nav('/meet/' + r.meeting.id) } catch (e: any) { toast(e.message) } }
-  const shift = (n: number) => { const d = new Date(month); d.setMonth(d.getMonth() + n); setMonth(d) }
   const closeDetail = () => { setOpenId(null); if (id) nav('/calendar') }
-
-  return <div className="page cal">
-    <div className="page-head"><div><h1>Calendar</h1><p className="muted">Schedule meetings, invite people and join with one click.</p></div>
-      <div className="row" style={{ gap: 8 }}><button className="btn ghost" onClick={meetNow}><Icon n="video" size={16} /> Meet now</button>
-        <button className="btn" onClick={() => setForm({})}><Icon n="plus" size={16} /> New meeting</button></div></div>
-    {upcoming.length > 0 && <div className="cal-up">{upcoming.map(m => <button key={m.id + m.start_at} className={'card upc' + (isLive(m) ? ' live' : '')} onClick={() => setOpenId(m.id)}>
-      <small>{isLive(m) ? 'Happening now' : new Date(m.start_at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} · {fmtClock(m.start_at)}</small><b>{m.title}</b><small>{m.organizer_name}</small></button>)}</div>}
-    <div className="cal-wrap">
-      <div className="card cal-grid">
-        <div className="cal-nav"><button className="icon-btn" aria-label="Previous month" onClick={() => shift(-1)}><Icon n="back" /></button>
-          <b>{month.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</b>
-          <button className="icon-btn" aria-label="Next month" onClick={() => shift(1)} style={{ transform: 'scaleX(-1)' }}><Icon n="back" /></button>
-          <button className="btn ghost sm" onClick={() => { const d = new Date(); setSel(d); setMonth(new Date(d.getFullYear(), d.getMonth(), 1)) }}>Today</button></div>
-        <div className="cal-dow">{DAYS.map(d => <span key={d}>{d}</span>)}</div>
-        <div className="cal-cells">{cells.map(d => { const n = (byDay.get(dkey(d)) || []).length
-          return <button key={d.toISOString()} className={'cal-cell' + (d.getMonth() !== month.getMonth() ? ' out' : '') + (sameDay(d, today) ? ' today' : '') + (sameDay(d, sel) ? ' sel' : '')} onClick={() => setSel(d)} onDoubleClick={() => setForm({})}>
-            <span>{d.getDate()}</span>{n > 0 && <i>{Array.from({ length: Math.min(n, 3) }).map((_, k) => <em key={k} />)}</i>}</button> })}</div>
+  const cells = Array.from({ length: 42 }, (_, i) => addDays(range.first, i)), wk = mondayOf(anchor), wkEnd = addDays(wk, 7)
+  const laid = (arr: Meeting[]) => {  // simple lane layout for overlapping events
+    const ev = arr.filter(m => !m.instant).map(m => ({ m, s: +new Date(m.start_at), e: +new Date(m.end_at), lane: 0, lanes: 1 })).sort((a, b) => a.s - b.s)
+    const groups: typeof ev[] = []
+    ev.forEach(x => { const g = groups[groups.length - 1]; if (g && x.s < Math.max(...g.map(y => y.e))) g.push(x); else groups.push([x]) })
+    groups.forEach(g => { const ends: number[] = []; g.forEach(x => { let l = ends.findIndex(e => e <= x.s); if (l < 0) { l = ends.length; ends.push(0) } ends[l] = x.e; x.lane = l }); g.forEach(x => { x.lanes = ends.length }) })
+    return ev
+  }
+  const slotClick = (d: Date, e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('.wk-ev')) return
+    const r = e.currentTarget.getBoundingClientRect(), mins = Math.floor(((e.clientY - r.top) / HOUR) * 2) * 30, x = new Date(d); x.setHours(0, mins, 0, 0)
+    setForm({ day: x })
+  }
+  const nowTop = (now.getHours() * 60 + now.getMinutes()) / 60 * HOUR
+  return <div className="cal2">
+    {side && <aside className="cal2-side">
+      <h2>Calendar</h2>
+      <div className="mini">
+        <div className="mini-head"><b>{mini.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</b>
+          <button className="icon-btn" aria-label="Previous month" onClick={() => setMini(new Date(mini.getFullYear(), mini.getMonth() - 1, 1))}><Icon n="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
+          <button className="icon-btn" aria-label="Next month" onClick={() => setMini(new Date(mini.getFullYear(), mini.getMonth() + 1, 1))}><Icon n="chevron" size={16} /></button></div>
+        <div className="mini-dow">{['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => <span key={i}>{d}</span>)}</div>
+        <div className="mini-cells">{cells.map(d => <button key={d.toISOString()} className={(d.getMonth() !== mini.getMonth() ? 'out ' : '') + (sameDay(d, now) ? 'today ' : '') + (d >= wk && d < wkEnd ? 'inwk ' : '') + (byDay.has(dkey(d)) ? 'has' : '')} onClick={() => setAnchor(d)}>{d.getDate()}</button>)}</div>
       </div>
-      <div className="card cal-day">
-        <div className="row" style={{ justifyContent: 'space-between' }}><b>{sel.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</b>
-          <button className="icon-btn" aria-label="Schedule on this day" onClick={() => setForm({})}><Icon n="plus" /></button></div>
-        {!dayList.length && <div className="empty">Nothing scheduled.<br />Use + to add a meeting.</div>}
-        {dayList.map(m => <button key={m.id + m.start_at} className={'mrow' + (isLive(m) ? ' live' : '')} onClick={() => setOpenId(m.id)}>
-          <span className="mt">{fmtClock(m.start_at)}<small>{fmtClock(m.end_at)}</small></span>
-          <span className="mi"><b>{m.title}</b><small>{m.organizer_name} · {m.attendee_count ?? 1} {m.attendee_count === 1 ? 'person' : 'people'}{m.recurrence !== 'none' ? ' · repeats' : ''}</small></span>
-          {m.my_response === 'pending' && <span className="pill">Invited</span>}
-          {isLive(m) && <span className="btn sm" onClick={e => { e.stopPropagation(); nav('/meet/' + m.id) }}>Join</span>}</button>)}
+      <button className="cal2-link" onClick={() => toast('Your SPR Workspace calendar is the only one connected')}><Icon n="plus" size={16} /> Add calendar</button>
+      <div className="cal2-sec"><Icon n="chevdown" size={14} /> My calendars</div>
+      <label className="cal2-chk"><input type="checkbox" checked={showCal} onChange={e => setShowCal(e.target.checked)} /> Calendar</label>
+      <button className="cal2-link sm" onClick={() => setShowCal(true)}>Show all</button>
+    </aside>}
+    <section className="cal2-main">
+      <div className="cal2-bar">
+        <button className="icon-btn" aria-label="Toggle sidebar" onClick={() => setSide(!side)}><Icon n="list" size={18} /></button>
+        <button className="btn ghost sm" onClick={() => go(new Date())}><Icon n="calendar" size={14} /> Today</button>
+        <button className="icon-btn" aria-label="Previous" onClick={() => step(-1)}><Icon n="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
+        <button className="icon-btn" aria-label="Next" onClick={() => step(1)}><Icon n="chevron" size={16} /></button>
+        <b className="cal2-range">{label}</b>
+        <span className="grow" />
+        <div className="pop-wrap"><button className="btn ghost sm" onClick={() => setMenu(menu === 'view' ? '' : 'view')}>{view === 'work' ? 'Work week' : view === 'week' ? 'Week' : 'Day'} <Icon n="chevdown" size={13} /></button>
+          {menu === 'view' && <div className="pop" onMouseLeave={() => setMenu('')}>{(['day', 'work', 'week'] as View[]).map(v => <button key={v} onClick={() => { setView(v); setMenu('') }} className={view === v ? 'on' : ''}>{v === 'work' ? 'Work week' : v === 'week' ? 'Week' : 'Day'}</button>)}</div>}</div>
+        <button className="btn ghost sm" onClick={meetNow}><Icon n="video" size={14} /> Meet now</button>
+        <div className="pop-wrap"><div className="btn sm split"><button onClick={() => setForm({ day: anchor })}><Icon n="plus" size={14} /> New</button><button aria-label="More" onClick={() => setMenu(menu === 'new' ? '' : 'new')}><Icon n="chevdown" size={13} /></button></div>
+          {menu === 'new' && <div className="pop right" onMouseLeave={() => setMenu('')}><button onClick={() => { setMenu(''); setForm({ day: anchor }) }}><Icon n="calendar" size={15} /> New event</button><button onClick={() => { setMenu(''); meetNow() }}><Icon n="video" size={15} /> Meet now</button></div>}</div>
       </div>
-    </div>
+      <div className="wk">
+        <div className="wk-head"><span className="wk-gut" />{days.map(d => <div key={d.toISOString()} className={'wk-dh' + (sameDay(d, now) ? ' today' : '')}><b>{d.getDate()}</b><small>{d.toLocaleDateString('en-IN', { weekday: 'long' })}</small></div>)}</div>
+        <div className="wk-body" ref={body}>
+          <div className="wk-grid" style={{ height: 24 * HOUR }}>
+            <div className="wk-gut">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? hourLabel(h) : ''}</span>)}</div>
+            {days.map(d => <div key={d.toISOString()} className={'wk-col' + (sameDay(d, now) ? ' today' : '')} onDoubleClick={e => slotClick(d, e)}>
+              {Array.from({ length: 24 }, (_, h) => <i key={h} className="wk-line" style={{ top: h * HOUR }} />)}
+              {Array.from({ length: 24 }, (_, h) => <i key={'h' + h} className="wk-half" style={{ top: h * HOUR + HOUR / 2 }} />)}
+              {laid(byDay.get(dkey(d)) || []).map(({ m, s, e, lane, lanes }) => { const sd = new Date(s), ed = new Date(e); const top = (sd.getHours() * 60 + sd.getMinutes()) / 60 * HOUR, h = Math.max(22, (e - s) / 3600000 * HOUR - 2)
+                return <button key={m.id + m.start_at} className={'wk-ev' + (isLive(m) ? ' live' : '') + (m.my_response === 'pending' ? ' tent' : '')} style={{ top, height: h, left: `calc(${(lane / lanes) * 100}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }} onClick={() => setOpenId(m.id)}>
+                  <b>{m.title}</b>{h > 34 && <small>{fmtClock(sd.toISOString())} – {fmtClock(ed.toISOString())}</small>}{h > 52 && <small>{m.organizer_name}</small>}</button> })}
+              {sameDay(d, now) && <div className="wk-now" style={{ top: nowTop }}><i /></div>}
+            </div>)}
+          </div>
+        </div>
+      </div>
+    </section>
     {openId && <Detail id={openId} me={me} onClose={closeDetail} onChanged={load} onEdit={m => { closeDetail(); setForm({ init: m }) }} />}
-    {form && <MeetingForm me={me} init={form.init} day={sel} onClose={() => setForm(null)} onSaved={() => { setForm(null); load() }} />}
+    {form && <MeetingForm me={me} init={form.init} day={form.day || anchor} events={list} onClose={() => setForm(null)} onSaved={() => { setForm(null); load() }} />}
   </div>
 }
