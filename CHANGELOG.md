@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## Web 2.8 / Desktop 1.3.5
+- Calls: remote sound now plays through a dedicated audio element per person (was tied to the video tile), the remote stream is rebuilt on every new track, and the desktop app allows audio without a prior click. Fixes the caller not hearing the receiver.
+- Calls: camera tiles always render the video and only overlay the avatar when the camera is off; 1:1 calls are full-screen with your own camera as a small corner preview.
+- Hanging up returns to the chat the call was made from (not the meeting page).
+- Wider chat area (no 860px cap), plus page, message, tile and button animations.
+
 ## Desktop 1.3.4
 - Fix: 1.3.3 crashed on start ("Session can only be received when app is ready"). The screen-share handler is now set up after the app is ready.
 

@@ -18,6 +18,19 @@ function Video({ stream, muted, mirror, fit }: { stream: MediaStream | null; mut
   return <video ref={ref} autoPlay playsInline muted={muted} style={{ transform: mirror ? 'scaleX(-1)' : undefined, objectFit: fit ? 'contain' : 'cover' }} />
 }
 
+function RemoteAudio({ stream }: { stream: MediaStream | null }) {
+  const ref = useRef<HTMLAudioElement>(null)
+  useEffect(() => {
+    const a = ref.current; if (!a) return
+    if (a.srcObject !== stream) a.srcObject = stream
+    const go = () => a.play().catch(() => {})
+    go(); const t = setInterval(() => { if (a.paused && stream?.getAudioTracks().length) go() }, 1500)
+    window.addEventListener('pointerdown', go, { once: true })
+    return () => { clearInterval(t); window.removeEventListener('pointerdown', go) }
+  }, [stream])
+  return <audio ref={ref} autoPlay />
+}
+
 export default function MeetingRoom({ me }: { me: User }) {
   const { id } = useParams(), nav = useNavigate(), mid = Number(id), audioOnly = new URLSearchParams(location.search).get('audio') === '1'
   const [meeting, setMeeting] = useState<Meeting | null>(null), [phase, setPhase] = useState<'lobby' | 'in'>('lobby'), [err, setErr] = useState('')
@@ -34,7 +47,8 @@ export default function MeetingRoom({ me }: { me: User }) {
   const local = useRef<MediaStream | null>(null), camTrack = useRef<MediaStreamTrack | null>(null), screenTrack = useRef<MediaStreamTrack | null>(null)
   const peers = useRef(new Map<string, Peer>()), cursor = useRef({ sig: 0, msg: 0 }), mySid = useRef(''), ice = useRef<RTCIceServer[]>([])
   const alive = useRef(false), joinedAt = useRef(0), sideRef = useRef(side), recRef = useRef<{ rec: MediaRecorder; chunks: Blob[]; stop: () => Promise<void>; hook: (k: string, s: MediaStream) => void; t0: number } | null>(null)
-  const callRoomRef = useRef(false)
+  const callRoomRef = useRef(false), chatIdRef = useRef<number | null>(null)
+  chatIdRef.current = meeting?.chat_id ?? null
   const tick = () => bump(n => n + 1)
   sideRef.current = side
 
@@ -73,7 +87,7 @@ export default function MeetingRoom({ me }: { me: User }) {
     // The offerer adds its own transceivers. The answerer must use the ones created by the offer (see attachLocal), or it would send nothing.
     if (offerer) { pc.addTransceiver('audio', { direction: 'sendrecv' }); pc.addTransceiver('video', { direction: 'sendrecv' }); attachLocal(peer) }
     pc.onicecandidate = e => { if (e.candidate) send(uid, 'ice', JSON.stringify(e.candidate)) }
-    pc.ontrack = e => { peer.stream.addTrack(e.track); e.track.onmute = e.track.onunmute = tick; tick() }
+    pc.ontrack = e => { peer.stream = new MediaStream(pc.getReceivers().map(r => r.track).filter(Boolean)); e.track.onmute = e.track.onunmute = tick; tick() }
     pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') drop(`${uid}:${sid}`); tick() }
     peers.current.set(`${uid}:${sid}`, peer)
     return peer
@@ -172,7 +186,7 @@ export default function MeetingRoom({ me }: { me: User }) {
     peers.current.forEach((_, k) => drop(k))
     local.current?.getTracks().forEach(t => t.stop()); screenTrack.current?.stop()
     await api.post(`/meetings/${mid}/leave`).catch(() => {})
-    nav(isCall ? -1 as any : '/calendar')
+    nav(chatIdRef.current ? '/chat/' + chatIdRef.current : callRoomRef.current ? '/chat' : '/calendar', { replace: true })
   }
   useEffect(() => {
     const bye = () => { if (alive.current) fetch(`/api/meetings/${mid}/leave`, { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + auth.token() } }).catch(() => {}) }
@@ -333,9 +347,11 @@ export default function MeetingRoom({ me }: { me: User }) {
       {recBy && <span className="recbadge"><i /> {recBy === me.id ? 'You are recording' : `${recName || 'Someone'} is recording`}</span>}
     </div>
     <div className="room-main">
-      <div className={'room-stage g' + Math.min(n, 6)} data-n={n}>
+      <div className={'room-stage g' + Math.min(n, 6) + (isCallRoom && n === 2 ? ' pip' : '')} data-n={n}>
         {tiles.map(t => <div key={t.key} className="tile">
-          {t.cam && t.stream ? <Video stream={t.stream} muted={t.local} mirror={t.local && !sharing} fit={t.local && sharing} /> : <>{t.stream && !t.local && <Video stream={t.stream} />}<div className="noprev"><Ava p={{ name: t.local ? me.name : t.name, pastel_color: t.color }} size={n > 2 ? 64 : 96} /></div></>}
+          {t.stream && !!t.stream.getVideoTracks().length && <Video stream={t.stream} muted mirror={t.local && !sharing} fit={t.local && sharing} />}
+          {!t.cam && <div className="noprev"><Ava p={{ name: t.local ? me.name : t.name, pastel_color: t.color }} size={n > 2 ? 64 : 110} /></div>}
+          {!t.local && t.stream && <RemoteAudio stream={t.stream} />}
           {!t.local && t.st !== 'connected' && <span className="tstate">{t.st === 'failed' || t.st === 'disconnected' ? 'Reconnecting…' : 'Connecting…'}</span>}
           <span className="tname">{t.name}{t.local && !micOn ? ' · muted' : ''}</span></div>)}
         {n === 1 && <div className="alone">You are the only one here. Share the link or invite people from the calendar.</div>}

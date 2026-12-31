@@ -93,6 +93,7 @@ ipcMain.handle('upd:get', () => upd)
 ipcMain.handle('upd:check', () => { checkUpdate(true); return upd })
 ipcMain.handle('upd:install', () => { if (upd.state === 'available') { setUpd({ state: 'downloading', percent: 0 }); autoUpdater.downloadUpdate().catch(() => setUpd({ state: 'error' })) } return upd })
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 app.whenReady().then(() => {
   installShareHandler()
   create()

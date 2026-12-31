@@ -362,7 +362,7 @@ table.users td.acts .btn{display:block;width:100%;margin:2px 0;white-space:nowra
 .msg{display:flex;gap:10px;margin-top:10px;align-items:flex-start}.msg.cont{margin-top:2px}
 .ava-sp{width:34px;flex:none}
 .msg.mine{flex-direction:row-reverse}
-.bub{position:relative;max-width:min(640px,80%);padding:8px 12px;border-radius:4px 14px 14px 14px;background:var(--card);border:1px solid var(--line);box-shadow:0 1px 2px rgba(77,14,56,.05)}
+.bub{position:relative;max-width:min(900px,78%);padding:8px 12px;border-radius:4px 14px 14px 14px;background:var(--card);border:1px solid var(--line);box-shadow:0 1px 2px rgba(77,14,56,.05)}
 .msg.mine .bub{background:color-mix(in srgb,var(--gold) 22%,var(--card));border-color:color-mix(in srgb,var(--gold) 55%,var(--line));border-radius:14px 4px 14px 14px}
 .mh{display:flex;gap:8px;align-items:baseline;font-size:12px}.mh b{color:var(--maroon)}[data-theme=dark] .mh b{color:var(--gold2)}.mh span{color:var(--muted);font-size:11px}
 .mtext{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.45}
@@ -494,7 +494,7 @@ body.in-room .tabbar,body.in-room .appbar,body.in-room .rail{display:none!import
 
 /* ---- Teams-style chat (v2.2) ---- */
 .msgs{overflow-x:hidden}
-.mcol{max-width:860px;margin:0 auto;width:100%}
+.mcol{max-width:none;margin:0;width:100%;padding:0 clamp(12px,2.2vw,36px)}
 .ctabs{display:flex;gap:2px;margin-left:8px}
 .ctabs button{border:0;background:none;color:var(--muted);font:500 13px Poppins,sans-serif;padding:8px 12px;cursor:pointer;border-bottom:2px solid transparent}
 .ctabs button:hover{color:var(--ink)}.ctabs button.on{color:var(--ink);border-bottom-color:var(--gold);font-weight:600}
@@ -518,7 +518,7 @@ body.in-room .tabbar,body.in-room .appbar,body.in-room .rail{display:none!import
 .pills button.on{background:var(--maroon);border-color:var(--maroon);color:#fff}[data-theme=dark] .pills button.on{background:var(--gold);border-color:var(--gold);color:#2a1a10}
 .lsec-h{display:flex;align-items:center;gap:6px;width:100%;border:0;background:none;color:var(--ink);font:600 12.5px Poppins,sans-serif;padding:10px 14px 4px;cursor:pointer;text-align:left}.lsec-h small{color:var(--muted);font-weight:400}
 .composer{border-top:0;background:var(--bg);padding:6px 16px 14px}
-.cbox{position:relative;max-width:860px;margin:0 auto;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 10px 4px}
+.cbox{position:relative;max-width:none;margin:0 clamp(12px,2.2vw,36px);border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 10px 4px}
 .cbox:focus-within{border-color:var(--gold)}
 .cbox textarea{width:100%;border:0!important;box-shadow:none!important;background:transparent;resize:none;padding:4px 2px;max-height:140px;min-height:24px}
 .ctool{display:flex;align-items:center;gap:2px}.ctool .grow{flex:1}
@@ -561,3 +561,27 @@ body.in-room .tabbar,body.in-room .appbar,body.in-room .rail{display:none!import
 .call-ava{border-radius:50%;display:inline-block;padding:6px}
 .call-ava.pulse{animation:cpulse 1.6s ease-out infinite}
 @keyframes cpulse{0%{box-shadow:0 0 0 0 rgba(201,162,39,.55)}100%{box-shadow:0 0 0 34px rgba(201,162,39,0)}}
+
+/* ---- v2.8: call layout, polish and motion ---- */
+.room-stage.pip{grid-template-columns:1fr;grid-template-rows:1fr;padding:0;gap:0}
+.room-stage.pip .tile{border-radius:0}
+.room-stage.pip .tile:first-child{position:absolute;right:18px;bottom:18px;width:clamp(150px,22vw,280px);aspect-ratio:16/9;z-index:4;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.55);border:2px solid rgba(255,255,255,.18);animation:pop .35s cubic-bezier(.2,.9,.3,1.2)}
+.room-stage.pip .tile:last-child{grid-area:1/1}
+.tile video{object-fit:cover}.room-stage.pip .tile:last-child video{object-fit:contain;background:#0b0408}
+.tile{animation:pop .35s cubic-bezier(.2,.9,.3,1.2)}
+.room-bar{backdrop-filter:blur(14px);background:rgba(20,6,14,.72);gap:14px}
+.rbtn{transition:transform .15s,background .2s,box-shadow .2s}.rbtn:hover{transform:translateY(-2px) scale(1.06)}.rbtn:active{transform:scale(.94)}
+.rbtn.end{box-shadow:0 0 0 0 rgba(220,40,40,.5)}.rbtn.end:hover{box-shadow:0 6px 18px rgba(220,40,40,.5)}
+@keyframes pop{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes slidein{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
+.page,.tpanel,.cal{animation:rise .35s ease both}
+.bub,.msg{animation:rise .22s ease both}
+.rail a,.rail button,.nav a,.sidebar a{transition:background .18s,transform .18s}
+.rail a:hover,.rail button:hover{transform:translateX(2px)}
+.btn{transition:transform .15s,box-shadow .2s,filter .2s}.btn:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(94,18,64,.28)}.btn:active{transform:none}
+.card,.fcard,.prow{transition:box-shadow .2s,transform .2s,background .2s}.card:hover{box-shadow:0 8px 24px rgba(94,18,64,.14);transform:translateY(-1px)}
+.call-ava.pulse{animation:ring 1.6s ease-out infinite}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(212,160,23,.55)}100%{box-shadow:0 0 0 28px rgba(212,160,23,0)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:760px){.room-stage.pip .tile:first-child{width:112px;right:10px;bottom:10px}}
