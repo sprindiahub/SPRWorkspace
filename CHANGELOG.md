@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 2027-01-02 - Calls are calls, new call screen
+
+- The other person's video: if a camera cannot open at the start of a call (often because another app has it), the app now says so to both people and keeps trying until it opens. Before, the caller saw only an avatar and nobody was told.
+- Turning the camera off now shows the person's picture and "Camera is off" instead of a black frame.
+- A lost connection in a call is noticed and rebuilt. Before, it could stay on "Connecting".
+- Share screen: the window was trapped inside the control bar and cut off. It now opens in the middle of the screen with two tabs, entire screen or one window, previews, screen names, and a switch for computer sound. While sharing, a gold bar says what is shared and has a Stop sharing button.
+- Calls are no longer treated as meetings. They do not appear in the calendar, have no meeting name or lobby, and show as calls in chat, activity and history. "Meet now" in the calendar still makes a meeting.
+- New call screen: labelled controls, the other person large with your own picture in the corner, spotlight for group calls, one More menu for recording, devices and full screen, and a phone layout.
+- Chat: Join is hidden as soon as a call ends.
+- Voice and video call buttons in quick search open the right call.
+
 ## 2027-01-02 - Desktop app 3.0.0
 
 - Popups: sizing no longer waits for a hidden window to draw, which could stop a later popup from appearing. In testing the earlier code missed a second popup in one run and showed it in another; the released build showed every popup.

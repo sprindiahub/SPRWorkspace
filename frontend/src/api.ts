@@ -27,11 +27,11 @@ export type Task = {
   created_at: string; updated_at: string; participants: Person[]; note_count: number; notes?: Note[]
 }
 export type Note = { id: number; user_id: number; user_name: string; user_color: string; note_text: string; note_type: 'original' | 'reply'; edited: number; created_at: string }
-export type Notif = { id: number; task_id: number | null; chat_id?: number | null; meeting_id?: number | null; message: string; is_read: number; created_at: string }
+export type Notif = { id: number; task_id: number | null; chat_id?: number | null; meeting_id?: number | null; is_call?: boolean; call_chat_id?: number | null; message: string; is_read: number; created_at: string }
 export type Attendee = Person & { response: 'pending' | 'accepted' | 'declined' }
 export type Meeting = {
   id: number; title: string; description: string | null; start_at: string; end_at: string; organizer_id: number; organizer_name: string
-  chat_id: number | null; chat_name?: string; recurrence: 'none' | 'daily' | 'weekly' | 'monthly'; repeat_until: string | null; cancelled: boolean; live: number; instant?: boolean
+  chat_id: number | null; chat_name?: string; recurrence: 'none' | 'daily' | 'weekly' | 'monthly'; repeat_until: string | null; cancelled: boolean; live: number; instant?: boolean; audio?: boolean
   my_response?: 'pending' | 'accepted' | 'declined' | 'organizer' | null; attendee_count?: number; attendees?: Attendee[]
   recordings?: { id: number; seconds: number | null; size: number | null; created_at: string; by_name: string }[]; recording_by?: number | null
 }
@@ -95,4 +95,4 @@ export const fmtDur = (sec: number) => { const h = Math.floor(sec / 3600), m = M
 export const fmtDT = (s: string) => new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })
 export const isOverdue = (t: { due_date: string | null; status: string }) => !!t.due_date && t.status === 'Open' && t.due_date < new Date().toISOString().slice(0, 10)
 
-export type CallStatus = { state: 'live' | 'ended' | 'scheduled' | 'cancelled'; title: string; start_at: string | null; end_at: string | null; seconds: number; live: number; recordings: { id: number; seconds: number; size: number }[] }
+export type CallStatus = { state: 'live' | 'ended' | 'scheduled' | 'cancelled'; call?: boolean; audio?: boolean; title: string; start_at: string | null; end_at: string | null; seconds: number; live: number; recordings: { id: number; seconds: number; size: number }[] }

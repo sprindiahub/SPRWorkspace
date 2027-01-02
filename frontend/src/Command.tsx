@@ -16,8 +16,8 @@ export const Hit = ({ text, term }: { text: string; term: string }) => {
 
 export const startCall = (nav: (p: string) => void, u: { id: number; name: string }, audio: boolean) =>
   api.post<{ id: number }>('/direct', { user_id: u.id })
-    .then(c => api.post<{ id: number }>('/meetings/instant', { chat_id: c.id, audio }))
-    .then(r => nav(`/meet/${r.id}?call=1&join=1&to=${encodeURIComponent(u.name)}${audio ? '&audio=1' : ''}`)).catch((e: any) => toast(e.message))
+    .then(c => api.post<{ meeting: { id: number } }>('/meetings/instant', { chat_id: c.id, audio }))
+    .then(r => nav(`/meet/${r.meeting.id}?call=1&join=1&to=${encodeURIComponent(u.name)}${audio ? '&audio=1' : ''}`)).catch((e: any) => toast(e.message))
 
 export default function Command({ me, onClose, onKeys, onPrefs, onFlip }: { me: User; onClose: () => void; onKeys: () => void; onPrefs: () => void; onFlip: () => void }) {
   const nav = useNavigate(), [term, setTerm] = useState(''), [at, setAt] = useState(0), [busy, setBusy] = useState(false)

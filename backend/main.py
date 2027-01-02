@@ -554,7 +554,13 @@ def archive_task(tid: int, u: dict = Depends(sa_only)):
 # ---------------------------------------------------------------- notifications
 @app.get("/api/notifications")
 def notifications(u: dict = Depends(signed_in)):
-    return {"notifications": clean(q("SELECT * FROM notifications WHERE user_id=:u ORDER BY created_at DESC,id DESC LIMIT 200", u=u["id"]))}
+    rows = q("""SELECT n.*, mt.instant AS is_call, mt.chat_id AS call_chat_id FROM notifications n LEFT JOIN meetings mt ON mt.id=n.meeting_id
+                WHERE n.user_id=:u ORDER BY n.created_at DESC,n.id DESC LIMIT 200""", u=u["id"])
+    for r in rows:
+        r["is_call"] = bool(r["is_call"])
+        if r["is_call"] and " started a meeting:" in (r["message"] or ""):      # written before calls and meetings were separated
+            r["message"] = r["message"].split(" started a meeting:")[0] + " called you"
+    return {"notifications": clean(rows)}
 
 
 @app.get("/api/notifications/unread-count")

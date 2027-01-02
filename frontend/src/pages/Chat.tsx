@@ -33,6 +33,7 @@ function ImageThumb({ m }: { m: Msg }) {
   }, [m.id])
   return src ? <img className="msg-img" src={src} alt={m.file!.name} onClick={() => window.open(src)} /> : <div className="msg-img ph" />
 }
+const callLink = (id: number, s?: CallStatus) => `/meet/${id}${s?.call ? '?join=1' + (s.audio ? '&audio=1' : '') : ''}`
 const Body = ({ text, st }: { text: string; st: Record<number, CallStatus> }) => <>{text.split(/(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]]|\*\*[^*\n]+\*\*|(?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_])|@[A-Za-z0-9._-]{3,40}|\/meet\/\d+)/g).map((p, i) => {
   if (/^https?:\/\//.test(p)) return <a key={i} href={p} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}>{p}</a>
   if (/^\*\*.+\*\*$/.test(p)) return <b key={i}>{p.slice(2, -2)}</b>
@@ -40,6 +41,9 @@ const Body = ({ text, st }: { text: string; st: Record<number, CallStatus> }) =>
   if (/^\/meet\/\d+$/.test(p)) {
     const s = st[+p.slice(6)]
     if (!s) return <span key={i} className="muted-chip"><Icon n="video" size={14} /> Meeting</span>
+    if (s.call) return s.state === 'live'
+      ? <Link key={i} className="btn sm joinlink" to={callLink(+p.slice(6), s)} onClick={e => e.stopPropagation()}><Icon n={s.audio ? 'phone' : 'video'} size={14} /> Join call</Link>
+      : <span key={i} className="muted-chip"><Icon n="hangup" size={14} /> Call ended</span>
     return s.state === 'live' || s.state === 'scheduled'
       ? <Link key={i} className="btn sm joinlink" to={p} onClick={e => e.stopPropagation()}><Icon n="video" size={14} /> {s.state === 'live' ? 'Join meeting' : 'Open meeting'}</Link>
       : <span key={i} className="muted-chip"><Icon n="hangup" size={14} /> {s.state === 'cancelled' ? 'Meeting cancelled' : 'Meeting ended'}</span>
@@ -60,7 +64,7 @@ async function playRec(id: number, name: string) {
 function RecapCard({ m, s }: { m: Msg; s?: CallStatus }) {
   const [open, setOpen] = useState(false)
   return <div className="recap">
-    <div className="recap-t"><b>{s?.title || 'Meeting'}</b><small>{range(s)}</small>
+    <div className="recap-t"><b>{s?.title || (s?.call === false ? 'Meeting' : 'Call')}</b><small>{range(s)}</small>
       <span className="muted-chip"><Icon n="record" size={13} /> Recording{s?.recordings.length ? `, ${fmtDur(s.recordings.reduce((a, r) => a + r.seconds, 0))}` : ''}</span></div>
     <button className="btn sm" onClick={() => setOpen(!open)}>{open ? 'Hide recap' : 'View recap'}</button>
     {open && <div className="recap-b">
@@ -73,10 +77,10 @@ function RecapCard({ m, s }: { m: Msg; s?: CallStatus }) {
 function EventRow({ m, st, canJoin }: { m: Msg; st: Record<number, CallStatus>; canJoin: boolean }) {
   const s = m.ref ? st[m.ref] : undefined
   if (m.kind === 'rec_saved') return <div className="evt big"><span className="evt-i"><Icon n="video" size={16} /></span><div className="evt-b"><div className="evt-l">{m.body} <small>{fmtTime(m.created_at)}</small></div><RecapCard m={m} s={s} /></div></div>
-  const icon = m.kind === 'call' ? 'video' : m.kind === 'call_end' ? 'hangup' : m.kind === 'rec' ? 'record' : 'users'
+  const icon = m.kind === 'call' ? (s?.audio ? 'phone' : 'video') : m.kind === 'call_end' ? 'hangup' : m.kind === 'rec' ? 'record' : 'users'
   return <div className="evt"><span className="evt-i"><Icon n={icon as any} size={15} /></span>
     <span className="evt-l">{m.body} <small>{fmtTime(m.created_at)}</small></span>
-    {m.kind === 'call' && canJoin && s?.state === 'live' && <Link className="btn sm joinlink" to={'/meet/' + m.ref}><Icon n="video" size={14} /> Join</Link>}</div>
+    {m.kind === 'call' && canJoin && s?.state === 'live' && <Link className="btn sm joinlink" to={callLink(m.ref!, s)}><Icon n={s.audio ? 'phone' : 'video'} size={14} /> Join</Link>}</div>
 }
 const REACT: { k: string; icon: string; label: string }[] = [{ k: 'like', icon: 'thumb', label: 'Like' }, { k: 'heart', icon: 'heart', label: 'Love' }, { k: 'done', icon: 'check', label: 'Done' }]
 
@@ -264,7 +268,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
         {tab === 'chat' && <PinBar pins={pins} canPost={info.can_post} onJump={jump} onUnpin={m => pinMsg(m, false)} />}
         {tab === 'shared' && <div className="msgs"><div className="mcol">{msgs.filter(m => m.file && !m.deleted).length === 0 ? <div className="empty-pane small">No files have been shared in this chat.</div> :
           msgs.filter(m => m.file && !m.deleted).reverse().map(m => <button key={m.id} className="fcard wide" onClick={() => download(m)}><Icon n="file" size={22} /><span><b>{m.file!.name}</b><small>{m.user_name}, {fmtDay(m.created_at)}, {fmtSize(m.file!.size)}</small></span><Icon n="download" size={18} /></button>)}</div></div>}
-        {tab === 'recap' && <div className="msgs"><div className="mcol">{msgs.filter(m => m.kind === 'rec_saved').length === 0 ? <div className="empty-pane small">No meeting recaps yet. Recordings saved from calls in this chat appear here.</div> :
+        {tab === 'recap' && <div className="msgs"><div className="mcol">{msgs.filter(m => m.kind === 'rec_saved').length === 0 ? <div className="empty-pane small">No recaps yet. Recordings saved from calls in this chat appear here.</div> :
           msgs.filter(m => m.kind === 'rec_saved').reverse().map(m => <RecapCard key={m.id} m={m} s={m.ref ? st[m.ref] : undefined} />)}</div></div>}
         {tab === 'chat' && <div className="msgs" ref={scroller} onScroll={onScroll} onClick={() => { setSel(null); setEmoji(false); setMore2(null) }}><div className="mcol">
           {more && <button className="btn ghost sm older" onClick={older}>Load earlier messages</button>}
@@ -275,7 +279,7 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
             const cont = !newDay && prev && prev.user_id === m.user_id && new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() < 300000
             return <div key={m.id} id={'m' + m.id} className={flash === m.id ? 'flash' : undefined}>
               {newDay && <div className="daysep"><span>{day}</span></div>}
-              {m.kind ? <EventRow m={m} st={st} canJoin={info.can_post} /> :
+              {m.kind ? <EventRow m={m} st={st} canJoin={info.can_post && !msgs.some(x => x.kind === 'call_end' && x.ref === m.ref)} /> :
               <div className={'msg' + (mine ? ' mine' : '') + (cont ? ' cont' : '') + (sel === m.id || more2 === m.id ? ' sel' : '')} onClick={e => { e.stopPropagation(); setMore2(null); setSel(sel === m.id ? null : m.id) }}>
                 {!mine && (cont ? <span className="ava-sp" /> : <Ava p={{ id: m.user_id, name: m.user_name, pastel_color: m.user_color }} size={34} />)}
                 <div className="bub">

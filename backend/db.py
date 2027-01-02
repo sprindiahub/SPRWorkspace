@@ -208,6 +208,7 @@ meeting_presence = Table("meeting_presence", meta,
                          Column("sid", String(24), nullable=False),     # changes on every join so stale signals are dropped
                          Column("joined_at", DateTime, nullable=False),
                          Column("last_seen", DateTime, nullable=False),
+                         Column("state", String(40)),    # mic, camera and sharing, so the others see why there is no picture
                          UniqueConstraint("meeting_id", "user_id", name="uq_presence"))
 
 push_subs = Table("push_subs", meta,
@@ -296,6 +297,7 @@ def init_schema():
     for tbl, add in (("messages", (("kind", "VARCHAR(12)"), ("ref", "INTEGER"), ("pinned_by", "INTEGER"), ("forwarded", "VARCHAR(120)"), ("poll", "TEXT"))),
                      ("chat_members", (("mute", "INTEGER NOT NULL DEFAULT 0"), ("pinned", "INTEGER NOT NULL DEFAULT 0"))),
                      ("meeting_attendees", (("invited_at", "DATETIME"),)),
+                     ("meeting_presence", (("state", "VARCHAR(40)"),)),
                      ("meetings", (("call_started_at", "DATETIME"), ("ended_at", "DATETIME"), ("had_joined", "INTEGER NOT NULL DEFAULT 0"), ("instant", "INTEGER NOT NULL DEFAULT 0")))):
         have = {c["name"] for c in inspect(engine).get_columns(tbl)}
         for col, ddl in add:

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { api, fmtDay, fmtTime, Notif } from '../api'
 import { Icon } from '../icons'
 
-const kind = (n: Notif) => n.task_id ? { i: 'check', l: 'Task' } : n.meeting_id ? { i: 'calendar', l: 'Calendar' } : n.chat_id ? { i: 'chat', l: 'Chat' } : { i: 'bell', l: 'Workspace' }
+const kind = (n: Notif) => n.is_call ? { i: 'phone', l: 'Call' } : n.task_id ? { i: 'check', l: 'Task' } : n.meeting_id ? { i: 'calendar', l: 'Calendar' } : n.chat_id ? { i: 'chat', l: 'Chat' } : { i: 'bell', l: 'Workspace' }
 
 export default function Notifications() {
   const [list, setList] = useState<Notif[] | null>(null), [f, setF] = useState<'all' | 'unread'>('all'), nav = useNavigate()
@@ -12,7 +12,7 @@ export default function Notifications() {
   useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) load() }, 15000); return () => clearInterval(t) }, [])
   const open = async (n: Notif) => {
     if (!n.is_read) { setList(l => l && l.map(x => x.id === n.id ? { ...x, is_read: 1 } as Notif : x)); await api.put(`/notifications/${n.id}/read`).catch(() => {}); changed() }
-    if (n.task_id) nav(`/workspace/${n.task_id}`); else if (n.meeting_id) nav('/calendar/' + n.meeting_id); else if (n.chat_id) nav('/chat/' + n.chat_id)
+    if (n.is_call) nav(n.call_chat_id ? '/chat/' + n.call_chat_id : '/calls'); else if (n.task_id) nav(`/workspace/${n.task_id}`); else if (n.meeting_id) nav('/calendar/' + n.meeting_id); else if (n.chat_id) nav('/chat/' + n.chat_id)
   }
   const unread = list?.filter(n => !n.is_read).length || 0, shown = (list || []).filter(n => f === 'all' || !n.is_read)
   let day = ''

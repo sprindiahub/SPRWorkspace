@@ -1,279 +1,353 @@
+// The call and meeting screen. A call (meeting.instant) behaves like a phone call; a scheduled meeting has a lobby and stays open.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, auth, fmtClock, fmtDur, Meeting, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, toast } from '../ui'
 import { startRing, stopRing } from '../ring'
+import { DeviceDialog, prefs, ShareDialog, Source, Tile, TileData } from '../room/parts'
 
-type Part = { id: number; sid: string; joined_at: string; name: string; pastel_color: string; title?: string | null }
-type Sig = { id: number; from_user: number; sid: string; kind: 'offer' | 'answer' | 'ice'; payload: string }
+type Part = { id: number; sid: string; joined_at: string; name: string; pastel_color: string; title?: string | null; state?: string | null }
+type Sig = { id: number; from_user: number; sid: string; kind: 'offer' | 'answer' | 'ice' | 'restart'; payload: string }
 type RMsg = { id: number; body: string; created_at: string; user_id: number; name: string }
-type Peer = { pc: RTCPeerConnection; uid: number; sid: string; stream: MediaStream; queue: RTCIceCandidateInit[]; ready: boolean; vSender: RTCRtpSender | null; aSender: RTCRtpSender | null }
+type Peer = {
+  pc: RTCPeerConnection; uid: number; sid: string; g?: string; stream: MediaStream; queue: RTCIceCandidateInit[]; ready: boolean
+  vSender: RTCRtpSender | null; aSender: RTCRtpSender | null; born: number; lostAt: number; frames: number; framesAt: number; stalled: boolean
+}
+type PollRes = { sid: string; participants: Part[]; signals: Sig[]; messages: RMsg[]; recording_by: number | null; recording_name: string | null; cancelled: boolean; declined?: number[]; lost?: number[] }
+type CamFail = '' | 'busy' | 'blocked' | 'none' | 'stopped' | 'failed'
 
 const secure = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
-
-function Video({ stream, muted, mirror, fit }: { stream: MediaStream | null; muted?: boolean; mirror?: boolean; fit?: boolean }) {
-  const ref = useRef<HTMLVideoElement>(null)
-  useEffect(() => { if (ref.current && ref.current.srcObject !== stream) ref.current.srcObject = stream }, [stream])
-  return <video ref={ref} autoPlay playsInline muted={muted} style={{ transform: mirror ? 'scaleX(-1)' : undefined, objectFit: fit ? 'contain' : 'cover' }} />
+const desk = () => (window as any).sprDesktop
+const canShare = () => !!navigator.mediaDevices?.getDisplayMedia
+const camWhy: Record<Exclude<CamFail, ''>, string> = {
+  busy: 'Your camera is being used by another app. Close that app and the camera will start here.',
+  blocked: 'Your camera is blocked. Allow camera access for this app in your browser or Windows privacy settings.',
+  none: 'No camera was found. Connect one, then try again.',
+  stopped: 'Your camera stopped sending a picture. Trying again…',
+  failed: 'Your camera could not start.',
 }
-
-function RemoteAudio({ stream }: { stream: MediaStream | null }) {
-  const ref = useRef<HTMLAudioElement>(null)
-  useEffect(() => {
-    const a = ref.current; if (!a) return
-    if (a.srcObject !== stream) a.srcObject = stream
-    const go = () => a.play().catch(() => {})
-    go(); const t = setInterval(() => { if (a.paused && stream?.getAudioTracks().length) go() }, 1500)
-    window.addEventListener('pointerdown', go, { once: true })
-    return () => { clearInterval(t); window.removeEventListener('pointerdown', go) }
-  }, [stream])
-  return <audio ref={ref} autoPlay />
-}
+const whyOf = (e: any): CamFail => ['NotReadableError', 'AbortError', 'TrackStartError'].includes(e?.name) ? 'busy' : ['NotAllowedError', 'SecurityError'].includes(e?.name) ? 'blocked' : ['NotFoundError', 'OverconstrainedError'].includes(e?.name) ? 'none' : 'failed'
+// State other people's screens rely on, for example "m1,c1,s0": microphone, camera (2 = failed to start), screen
+const readState = (s?: string | null) => { const m = /m(\d),c(\d),s(\d)/.exec(s || ''); return m ? { mic: m[1] === '1', cam: +m[2], screen: m[3] === '1' } : null }
+const audioWant = () => ({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(prefs.get('mic') ? { deviceId: { ideal: prefs.get('mic') } } : {}) })
+const videoWant = () => ({ width: { ideal: 1280 }, height: { ideal: 720 }, ...(prefs.get('cam') ? { deviceId: { ideal: prefs.get('cam') } } : {}) })
 
 export default function MeetingRoom({ me }: { me: User }) {
-  const { id } = useParams(), nav = useNavigate(), mid = Number(id), audioOnly = new URLSearchParams(location.search).get('audio') === '1'
+  const { id } = useParams(), nav = useNavigate(), mid = Number(id), qs = useRef(new URLSearchParams(location.search)).current
+  const audioOnly = qs.get('audio') === '1', isCall = qs.get('call') === '1', callTo = qs.get('to') || ''
   const [meeting, setMeeting] = useState<Meeting | null>(null), [phase, setPhase] = useState<'lobby' | 'in'>('lobby'), [err, setErr] = useState('')
-  const [micOn, setMicOn] = useState(true), [camOn, setCamOn] = useState(!audioOnly), [sharing, setSharing] = useState(false), [media, setMedia] = useState<'idle' | 'ok' | 'none'>('idle')
-  const [localView, setLocalView] = useState<MediaStream | null>(null), [, bump] = useState(0), [parts, setParts] = useState<Part[]>([])
+  const [micOn, setMicOn] = useState(true), [camOn, setCamOn] = useState(!audioOnly), [camFail, setCamFail] = useState<CamFail>(''), [camBusy, setCamBusy] = useState(false), [micFail, setMicFail] = useState(false)
+  const [sharing, setSharing] = useState(''), [media, setMedia] = useState<'idle' | 'ok' | 'none'>('idle'), [hideWarn, setHideWarn] = useState(false)
+  const [localView, setLocalView] = useState<MediaStream | null>(null), [, bump] = useState(0), [parts, setParts] = useState<Part[]>([]), [lost, setLost] = useState<number[]>([]), [offline, setOffline] = useState(false)
   const [side, setSide] = useState<'' | 'chat' | 'people'>(''), [msgs, setMsgs] = useState<RMsg[]>([]), [text, setText] = useState(''), [unread, setUnread] = useState(0)
   const [recBy, setRecBy] = useState<number | null>(null), [recName, setRecName] = useState<string | null>(null), [recording, setRecording] = useState(false), [saving, setSaving] = useState(false)
-  const [secs, setSecs] = useState(0)
-  const isCall = new URLSearchParams(location.search).get('call') === '1', callTo = new URLSearchParams(location.search).get('to') || 'them'
-  const [answered, setAnswered] = useState(false), [noAnswer, setNoAnswer] = useState(false)
-  const isCallRoom = isCall || !!meeting?.instant, hadOthers = useRef(false), alone = useRef(0)
+  const [secs, setSecs] = useState(0), [answered, setAnswered] = useState(false), [noAnswer, setNoAnswer] = useState(false), [declined, setDeclined] = useState(false)
+  const [dlg, setDlg] = useState<'' | 'share' | 'devices'>(''), [more, setMore] = useState(false), [pin, setPin] = useState(''), [out, setOut] = useState(prefs.get('out')), [full, setFull] = useState(false)
   const [adding, setAdding] = useState(false), [q, setQ] = useState(''), [found, setFound] = useState<User[]>([]), [picked, setPicked] = useState<number[]>([])
+  const isCallRoom = isCall || !!meeting?.instant, hadOthers = useRef(false), alone = useRef(0), told = useRef(new Set<number>())
 
-  const local = useRef<MediaStream | null>(null), camTrack = useRef<MediaStreamTrack | null>(null), screenTrack = useRef<MediaStreamTrack | null>(null)
-  const peers = useRef(new Map<string, Peer>()), cursor = useRef({ sig: 0, msg: 0 }), mySid = useRef(''), ice = useRef<RTCIceServer[]>([])
-  const alive = useRef(false), joinedAt = useRef(0), sideRef = useRef(side), recRef = useRef<{ rec: MediaRecorder; chunks: Blob[]; stop: () => Promise<void>; hook: (k: string, s: MediaStream) => void; t0: number } | null>(null)
-  const callRoomRef = useRef(false), chatIdRef = useRef<number | null>(null)
-  chatIdRef.current = meeting?.chat_id ?? null
+  const mic = useRef<MediaStreamTrack | null>(null), cam = useRef<MediaStreamTrack | null>(null), screen = useRef<MediaStreamTrack | null>(null)
+  const mixed = useRef<{ ctx: AudioContext; dest: MediaStreamAudioDestinationNode; mic: MediaStreamAudioSourceNode | null; track: MediaStreamTrack; shared: MediaStreamTrack } | null>(null)
+  const peers = useRef(new Map<string, Peer>()), cursor = useRef({ sig: 0, msg: 0 }), ice = useRef<RTCIceServer[]>([]), tries = useRef(new Map<string, { n: number; next: number }>()), missing = useRef(new Map<string, number>())
+  const alive = useRef(false), gone = useRef(false), leaving = useRef(false), startedAt = useRef(0), list = useRef<Part[]>([]), roomEl = useRef<HTMLDivElement>(null)
+  const recRef = useRef<{ stop: () => Promise<void>; hook: (k: string, s: MediaStream) => void; mic: (t: MediaStreamTrack | null) => void } | null>(null)
   const tick = () => bump(n => n + 1)
-  sideRef.current = side
+  // Values the polling loop reads; it outlives any single render
+  const now = useRef({ side, meeting, isCallRoom, micOn, camOn, camFail, sharing: !!sharing }); now.current = { side, meeting, isCallRoom, micOn, camOn, camFail, sharing: !!sharing }
 
-  // ---------- media
+  // ---------- my microphone, camera and screen
+  const live = (t: MediaStreamTrack | null) => t && t.readyState === 'live' ? t : null
+  const videoOut = () => live(screen.current) || live(cam.current), audioOut = () => mixed.current?.track || live(mic.current)
+  const pushVideo = () => { const t = videoOut(); peers.current.forEach(p => p.vSender?.replaceTrack(t).catch(() => {})); setLocalView(t ? new MediaStream([t]) : null) }
+  const pushAudio = () => { const t = audioOut(); peers.current.forEach(p => p.aSender?.replaceTrack(t).catch(() => {})); recRef.current?.mic(live(mic.current)) }
+  const useCam = (t: MediaStreamTrack) => {
+    if (cam.current !== t) cam.current?.stop()
+    cam.current = t; setCamFail(''); setHideWarn(false)
+    const bad = () => { if (cam.current === t) { t.stop(); cam.current = null; setCamFail('stopped'); pushVideo() } }
+    t.onended = bad
+    t.onmute = () => setTimeout(() => { if (t.muted && t.readyState === 'live') bad() }, 4000)
+    if (t.muted) t.onmute(new Event('mute'))
+    pushVideo()
+  }
+  const useMic = (t: MediaStreamTrack) => {
+    if (mic.current !== t) mic.current?.stop()
+    mic.current = t; t.enabled = now.current.micOn; setMicFail(false)
+    t.onended = () => { if (mic.current === t) { mic.current = null; setMicFail(true); pushAudio() } }
+    const m = mixed.current; if (m) { m.mic?.disconnect(); m.mic = m.ctx.createMediaStreamSource(new MediaStream([t])); m.mic.connect(m.dest) }
+    pushAudio()
+  }
+  const camLock = useRef(false)
+  const openCam = async () => {
+    if (camLock.current) return
+    camLock.current = true; setCamBusy(true)
+    try {
+      const t = (await navigator.mediaDevices.getUserMedia({ video: videoWant() })).getVideoTracks()[0]
+      if (gone.current || !now.current.camOn) t.stop(); else useCam(t)
+    } catch (e) { if (!gone.current) setCamFail(whyOf(e)) }
+    camLock.current = false; setCamBusy(false)
+  }
+  const openMic = async () => {
+    try { const t = (await navigator.mediaDevices.getUserMedia({ audio: audioWant() })).getAudioTracks()[0]; if (gone.current) { t.stop(); return false } useMic(t); return true }
+    catch { setMicFail(true); return false }
+  }
   const getMedia = useCallback(async () => {
-    if (!secure) { setMedia('none'); return }
-    let s: MediaStream | null = null
-    try { s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: audioOnly ? false : { width: 1280, height: 720 } }) }
-    catch {
-      try { s = await navigator.mediaDevices.getUserMedia({ audio: true }) } catch { /* no devices or denied */ }
+    if (!secure) { setMedia('none'); setMicOn(false); setCamOn(false); return }
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: audioWant(), video: audioOnly ? false : videoWant() })
+      if (gone.current) { s.getTracks().forEach(t => t.stop()); return }
+      useMic(s.getAudioTracks()[0]); if (s.getVideoTracks()[0]) useCam(s.getVideoTracks()[0])
+      setMedia('ok')
+    } catch {   // ask for each on its own, so one missing device never takes the other down and we can say which one failed
+      const ok = await openMic(); if (!audioOnly) await openCam()
+      if (!ok) setMicOn(false)
+      setMedia(ok || cam.current ? 'ok' : 'none')
     }
-    if (!s) { setMedia('none'); return }
-    local.current = s; camTrack.current = s.getVideoTracks()[0] || null
-    setLocalView(new MediaStream(camTrack.current ? [camTrack.current] : [])); setMedia('ok')
-    if (!camTrack.current) setCamOn(false)
-    if (!s.getAudioTracks().length) setMicOn(false)
   }, [])
+  const stopAll = () => { cam.current?.stop(); mic.current?.stop(); screen.current?.stop(); mixed.current?.shared.stop(); mixed.current?.ctx.close().catch(() => {}); mixed.current = null }
 
   useEffect(() => {
+    gone.current = false
     api.get<{ meeting: Meeting }>(`/meetings/${mid}`).then(r => setMeeting(r.meeting)).catch(e => setErr(e.message))
     getMedia()
     document.body.classList.add('in-room')
-    return () => { document.body.classList.remove('in-room'); if (!alive.current) local.current?.getTracks().forEach(t => t.stop()) }
+    return () => { document.body.classList.remove('in-room'); gone.current = true; stopAll() }
   }, [mid, getMedia])
+  useEffect(() => { if (mic.current) mic.current.enabled = micOn }, [micOn])
+  // Keep trying while another app holds the camera, and pick it up as soon as it is free
+  useEffect(() => { if (!camOn || (camFail !== 'busy' && camFail !== 'stopped')) return; const t = setInterval(openCam, 7000); return () => clearInterval(t) }, [camOn, camFail])
 
-  const videoTrack = () => screenTrack.current || (camTrack.current && camTrack.current.readyState === 'live' ? camTrack.current : null)
-  const audioTrack = () => local.current?.getAudioTracks()[0] || null
-  useEffect(() => { const t = audioTrack(); if (t) t.enabled = micOn }, [micOn, media])
-  useEffect(() => { if (camTrack.current) camTrack.current.enabled = camOn }, [camOn, media])
-
-  // ---------- peers
-  const send = (to: number, kind: string, payload: string) => api.post(`/meetings/${mid}/signal`, { to, kind, payload }).catch(() => {})
-  const makePeer = (uid: number, sid: string, offerer: boolean): Peer => {
-    const pc = new RTCPeerConnection({ iceServers: ice.current })
-    const peer: Peer = { pc, uid, sid, stream: new MediaStream(), queue: [], ready: false, vSender: null, aSender: null }
-    // The offerer adds its own transceivers. The answerer must use the ones created by the offer (see attachLocal), or it would send nothing.
-    if (offerer) { pc.addTransceiver('audio', { direction: 'sendrecv' }); pc.addTransceiver('video', { direction: 'sendrecv' }); attachLocal(peer) }
-    pc.onicecandidate = e => { if (e.candidate) send(uid, 'ice', JSON.stringify(e.candidate)) }
+  // ---------- connections to the other people
+  const chain = useRef<Promise<any>>(Promise.resolve())
+  const send = (to: number, kind: Sig['kind'], body: any) => {   // one at a time, so candidates never overtake their offer
+    const go = () => api.post(`/meetings/${mid}/signal`, { to, kind, payload: JSON.stringify(body) })
+    chain.current = chain.current.then(() => go().catch(() => new Promise(r => setTimeout(r, 400)).then(go))).catch(() => {})
+  }
+  const drop = (key: string) => { const p = peers.current.get(key); if (!p) return; p.pc.onconnectionstatechange = null; p.pc.onicecandidate = null; try { p.pc.close() } catch { /* closed */ } peers.current.delete(key); tick() }
+  const makePeer = (uid: number, sid: string, g?: string): Peer => {
+    const key = `${uid}:${sid}`; drop(key)
+    const pc = new RTCPeerConnection({ iceServers: ice.current }), t0 = Date.now()
+    const peer: Peer = { pc, uid, sid, g, stream: new MediaStream(), queue: [], ready: false, vSender: null, aSender: null, born: t0, lostAt: 0, frames: 0, framesAt: t0, stalled: false }
+    pc.onicecandidate = e => { if (e.candidate) send(uid, 'ice', { ...e.candidate.toJSON(), g: peer.g }) }
     pc.ontrack = e => { peer.stream = new MediaStream(pc.getReceivers().map(r => r.track).filter(Boolean)); e.track.onmute = e.track.onunmute = tick; tick() }
-    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') drop(`${uid}:${sid}`); tick() }
-    peers.current.set(`${uid}:${sid}`, peer)
+    pc.onconnectionstatechange = () => { const s = pc.connectionState; if (s === 'connected') { peer.lostAt = 0; peer.framesAt = Date.now() } else if (!peer.lostAt && (s === 'disconnected' || s === 'failed' || s === 'closed')) peer.lostAt = Date.now(); tick() }
+    peers.current.set(key, peer)
     return peer
   }
-  const attachLocal = (peer: Peer) => {
-    for (const t of peer.pc.getTransceivers()) {
-      const k = t.receiver.track.kind, tr = k === 'audio' ? audioTrack() : videoTrack()
-      try { t.direction = 'sendrecv' } catch { /* stopped */ }
-      if (k === 'audio') peer.aSender = t.sender; else peer.vSender = t.sender
-      if (tr) t.sender.replaceTrack(tr).catch(() => {})
-    }
-  }
-  const drop = (key: string) => { const p = peers.current.get(key); if (!p) return; try { p.pc.close() } catch { /* closed */ } peers.current.delete(key); tick() }
+  const attachLocal = (peer: Peer) => Promise.all(peer.pc.getTransceivers().map(async t => {
+    const k = t.receiver.track.kind, tr = k === 'audio' ? audioOut() : videoOut()
+    try { t.direction = 'sendrecv' } catch { /* stopped */ }
+    if (k === 'audio') peer.aSender = t.sender; else peer.vSender = t.sender
+    if (tr) await t.sender.replaceTrack(tr).catch(() => {})
+  }))
   const flush = async (p: Peer) => { p.ready = true; for (const c of p.queue.splice(0)) await p.pc.addIceCandidate(c).catch(() => {}) }
+  const offer = async (uid: number, sid: string) => {
+    const p = makePeer(uid, sid, Math.random().toString(36).slice(2, 10))
+    try {
+      p.pc.addTransceiver('audio', { direction: 'sendrecv' }); p.pc.addTransceiver('video', { direction: 'sendrecv' }); await attachLocal(p)
+      await p.pc.setLocalDescription(await p.pc.createOffer())
+      send(uid, 'offer', { type: 'offer', sdp: p.pc.localDescription!.sdp, g: p.g })
+    } catch { drop(`${uid}:${sid}`) }
+  }
+  // The later joiner offers. The answerer must reuse the transceivers that came with the offer, or it would send nothing.
+  const iOffer = (p: Part) => { const m = list.current.find(x => x.id === me.id); return !!m && (p.joined_at < m.joined_at || (p.joined_at === m.joined_at && p.id < me.id)) }
 
   const onSignal = async (s: Sig) => {
     const key = `${s.from_user}:${s.sid}`
     try {
+      const d = JSON.parse(s.payload || '{}')
       if (s.kind === 'offer') {
-        drop(key)
-        const p = makePeer(s.from_user, s.sid, false)
-        await p.pc.setRemoteDescription(JSON.parse(s.payload)); attachLocal(p); await flush(p)
-        const a = await p.pc.createAnswer(); await p.pc.setLocalDescription(a)
-        send(s.from_user, 'answer', JSON.stringify(p.pc.localDescription))
-      } else if (s.kind === 'answer') {
-        const p = peers.current.get(key); if (!p) return
-        await p.pc.setRemoteDescription(JSON.parse(s.payload)); await flush(p)
-      } else {
-        const p = peers.current.get(key); if (!p) return
-        const c = JSON.parse(s.payload)
-        if (p.ready) await p.pc.addIceCandidate(c).catch(() => {}); else p.queue.push(c)
+        const p = makePeer(s.from_user, s.sid, d.g)
+        await p.pc.setRemoteDescription({ type: 'offer', sdp: d.sdp }); await attachLocal(p); await flush(p)
+        await p.pc.setLocalDescription(await p.pc.createAnswer())
+        send(s.from_user, 'answer', { type: 'answer', sdp: p.pc.localDescription!.sdp, g: p.g })
+        return
       }
-    } catch { /* a bad signal must not stop the room */ }
+      if (s.kind === 'restart') { const who = list.current.find(p => p.id === s.from_user && p.sid === s.sid); if (who && iOffer(who)) await offer(who.id, who.sid); return }
+      const p = peers.current.get(key); if (!p || (d.g && p.g && d.g !== p.g)) return   // left over from an earlier attempt
+      if (s.kind === 'answer') { if (p.pc.signalingState === 'have-local-offer') { await p.pc.setRemoteDescription({ type: 'answer', sdp: d.sdp }); await flush(p) } }
+      else if (p.ready) await p.pc.addIceCandidate(d).catch(() => {}); else p.queue.push(d)
+    } catch { /* a bad signal must not stop the call */ }
   }
 
-  const reconcile = async (list: Part[]) => {
-    const mine = list.find(p => p.id === me.id); if (!mine) return
-    const keys = new Set(list.filter(p => p.id !== me.id).map(p => `${p.id}:${p.sid}`))
+  // Looks at every connection after each poll and rebuilds the ones that are stuck
+  const heal = async () => {
+    const t = Date.now(), others = list.current.filter(p => p.id !== me.id), keys = new Set(others.map(p => `${p.id}:${p.sid}`))
     for (const k of [...peers.current.keys()]) if (!keys.has(k)) drop(k)
-    for (const p of list) {
-      if (p.id === me.id) continue
-      const key = `${p.id}:${p.sid}`
-      const older = p.joined_at < mine.joined_at || (p.joined_at === mine.joined_at && p.id < me.id)
-      if (older && !peers.current.has(key)) {
-        const peer = makePeer(p.id, p.sid, true)
-        try { const o = await peer.pc.createOffer(); await peer.pc.setLocalDescription(o); send(p.id, 'offer', JSON.stringify(peer.pc.localDescription)) } catch { drop(key) }
+    for (const k of [...missing.current.keys()]) if (!keys.has(k)) missing.current.delete(k)
+    for (const p of others) {
+      const key = `${p.id}:${p.sid}`, pr = peers.current.get(key), mineToOffer = iOffer(p), st = readState(p.state)
+      let bad = false, still = false
+      if (!pr) {
+        if (mineToOffer) { await offer(p.id, p.sid); continue }
+        if (!missing.current.has(key)) missing.current.set(key, t)
+        bad = t - missing.current.get(key)! > 6000
+      } else {
+        missing.current.delete(key)
+        const s = pr.pc.connectionState
+        if (s === 'connected') {
+          let n = 0; try { (await pr.pc.getStats()).forEach((r: any) => { if (r.type === 'inbound-rtp' && r.kind === 'video') n += r.framesDecoded || 0 }) } catch { /* closing */ }
+          const sends = !!st && (st.cam === 1 || st.screen)
+          if (n !== pr.frames || !sends || document.hidden) { if (pr.stalled) tick(); pr.frames = n; pr.framesAt = t; pr.stalled = false }
+          else if (t - pr.framesAt > 5000 && !(st!.screen && n > 0)) { if (!pr.stalled) { pr.stalled = true; tick() } }   // a still screen sends few frames, and that is fine
+          still = pr.stalled && t - pr.framesAt > 8000
+          bad = still
+          if (!bad && t - pr.born > 20000) tries.current.delete(`${p.id}`)
+        } else bad = s === 'failed' || s === 'closed' || (s === 'disconnected' ? t - pr.lostAt > 5000 : t - pr.born > 12000)
       }
+      if (!bad) continue
+      const a = tries.current.get(`${p.id}`) || { n: 0, next: 0 }
+      if (t < a.next || (still && a.n >= 3)) continue
+      tries.current.set(`${p.id}`, { n: a.n + 1, next: t + Math.min(8000 + a.n * 6000, 30000) })
+      if (mineToOffer) await offer(p.id, p.sid); else send(p.id, 'restart', {})
     }
-    recRef.current && peers.current.forEach((p, k) => recRef.current!.hook(k, p.stream))
+    if (recRef.current) peers.current.forEach((p, k) => recRef.current!.hook(k, p.stream))
   }
 
-  // ---------- join / poll / leave
-  const poll = useCallback(async () => {
-    if (!alive.current) return
+  // ---------- join, poll, leave
+  const busy = useRef(0), again = useRef(false), fails = useRef(0), loop = useRef<number>()
+  const poll = async () => {
+    const n = now.current, st = `m${n.micOn && mic.current ? 1 : 0},c${!n.camOn ? 0 : cam.current ? 1 : n.camFail ? 2 : 0},s${n.sharing ? 1 : 0}`
+    let r: PollRes
     try {
-      const r = await api.get<{ sid: string; participants: Part[]; signals: Sig[]; messages: RMsg[]; recording_by: number | null; recording_name: string | null; cancelled: boolean; declined?: number[] }>(`/meetings/${mid}/poll?sig=${cursor.current.sig}&msg=${cursor.current.msg}`)
-      if (!alive.current) return
-      if (r.cancelled) { toast('This meeting was cancelled'); await leave(); return }
-      mySid.current = r.sid; setParts(r.participants); setRecBy(r.recording_by); setRecName(r.recording_name)
-      for (const s of r.signals) { cursor.current.sig = Math.max(cursor.current.sig, s.id); await onSignal(s) }
-      if (r.messages.length) {
-        cursor.current.msg = Math.max(cursor.current.msg, ...r.messages.map(m => m.id))
-        setMsgs(old => { const mp = new Map(old.map(x => [x.id, x])); r.messages.forEach(x => mp.set(x.id, x)); return [...mp.values()].sort((a, b) => a.id - b.id) })
-        if (sideRef.current !== 'chat') setUnread(n => n + r.messages.filter(m => m.user_id !== me.id).length)
-      }
-      await reconcile(r.participants)
-      // Someone pressed Decline: say so, and stop ringing once nobody is left to answer
-      const no = (r.declined || []).filter(i => i !== me.id && !r.participants.some(p => p.id === i)), ppl = (meetingRef.current?.attendees || []).filter(a => a.id !== me.id)
-      if (callRoomRef.current && no.length) {
-        no.filter(i => !told.current.has(i)).forEach(i => { told.current.add(i); const n = ppl.find(a => a.id === i)?.name; if (n && (hadOthers.current || ppl.length > 1)) toast(`${n} declined the call`) })
-        if (!hadOthers.current && r.participants.length < 2 && ppl.length > 0 && ppl.every(a => no.includes(a.id))) { setDeclined(true); setNoAnswer(true) }
-      }
-      // A call ends when only one person is left (2 people: whoever hangs up ends it for both; 3+: the rest carry on).
-      if (callRoomRef.current) {
-        if (r.participants.length > 1) { hadOthers.current = true; alone.current = 0 }
-        else if (hadOthers.current && ++alone.current >= 2) { toast('Call ended'); await leave(); return }
-      }
+      r = await Promise.race([api.get<PollRes>(`/meetings/${mid}/poll?sig=${cursor.current.sig}&msg=${cursor.current.msg}&st=${st}`), new Promise<never>((_, no) => setTimeout(() => no(new Error('timeout')), 9000))])
     } catch (e: any) {
-      if (/Join the meeting first/i.test(e.message)) { await rejoin() }
+      if (!alive.current) return
+      if (/Join the meeting first/i.test(e.message)) {   // we dropped off for a while: come back in
+        peers.current.forEach((_, k) => drop(k))
+        try { await doJoin() } catch (x: any) { if (/ended/i.test(x.message)) { toast('Call ended'); await leave() } }
+      } else if (++fails.current >= 2) setOffline(true)
+      return
     }
-  }, [mid])
-
-  const [declined, setDeclined] = useState(false), told = useRef(new Set<number>()), meetingRef = useRef<Meeting | null>(null)
-  meetingRef.current = meeting
-  const loopRef = useRef<number>()
-  const startLoop = () => { clearTimeout(loopRef.current); const run = async () => { await poll(); if (alive.current) loopRef.current = window.setTimeout(run, 1500) }; run() }
+    if (!alive.current) return
+    fails.current = 0; setOffline(false)
+    if (r.cancelled) { toast(n.isCallRoom ? 'Call ended' : 'This meeting was cancelled'); await leave(); return }
+    list.current = r.participants; setParts(r.participants); setLost(r.lost || []); setRecBy(r.recording_by); setRecName(r.recording_name)
+    for (const s of r.signals) { cursor.current.sig = Math.max(cursor.current.sig, s.id); await onSignal(s) }
+    if (r.messages.length) {
+      cursor.current.msg = Math.max(cursor.current.msg, ...r.messages.map(m => m.id))
+      setMsgs(old => { const mp = new Map(old.map(x => [x.id, x])); r.messages.forEach(x => mp.set(x.id, x)); return [...mp.values()].sort((a, b) => a.id - b.id) })
+      if (n.side !== 'chat') setUnread(c => c + r.messages.filter(m => m.user_id !== me.id).length)
+    }
+    await heal()
+    if (!now.current.isCallRoom) return
+    // Someone pressed Decline: say so, and stop ringing once nobody is left to answer
+    const no = (r.declined || []).filter(i => i !== me.id && !r.participants.some(p => p.id === i)), ppl = (now.current.meeting?.attendees || []).filter(a => a.id !== me.id)
+    no.filter(i => !told.current.has(i)).forEach(i => { told.current.add(i); const nm = ppl.find(a => a.id === i)?.name; if (nm && (hadOthers.current || ppl.length > 1)) toast(`${nm} declined the call`) })
+    if (no.length && !hadOthers.current && r.participants.length < 2 && ppl.length > 0 && ppl.every(a => no.includes(a.id))) { setDeclined(true); setNoAnswer(true) }
+    // A call ends when one person is left. Someone whose connection dropped gets a moment to come back first.
+    if (r.participants.length > 1) { hadOthers.current = true; alone.current = 0 }
+    else if (hadOthers.current && !(r.lost || []).some(i => i !== me.id) && ++alone.current >= 2) { toast('Call ended'); await leave() }
+  }
+  const pollRef = useRef(poll); pollRef.current = poll
+  const run = async () => {   // never two polls at once; a change of state asks for one straight away
+    clearTimeout(loop.current)
+    if (!alive.current) return
+    if (busy.current) { again.current = true; return }
+    busy.current = 1; await pollRef.current().catch(() => {}); busy.current = 0
+    if (!alive.current) return
+    const soon = again.current; again.current = false
+    const forming = list.current.some(p => p.id !== me.id && peers.current.get(`${p.id}:${p.sid}`)?.pc.connectionState !== 'connected')
+    loop.current = window.setTimeout(run, soon ? 0 : forming ? 700 : 1500)
+  }
+  useEffect(() => { if (alive.current) run() }, [micOn, camOn, camFail, sharing, localView])
 
   const doJoin = async () => {
     const r = await api.post<{ sid: string; ice: RTCIceServer[]; signal_after: number; msg_after: number }>(`/meetings/${mid}/join`)
-    ice.current = r.ice || []; mySid.current = r.sid; cursor.current = { sig: r.signal_after, msg: r.msg_after }
+    ice.current = r.ice || []; cursor.current = { sig: r.signal_after, msg: Math.max(cursor.current.msg, r.msg_after) }
   }
-  const rejoin = async () => { peers.current.forEach((_, k) => drop(k)); try { await doJoin() } catch (e: any) { toast(e.message) } }
   const join = async () => {
     try { await doJoin() } catch (e: any) { setErr(e.message); return }
-    alive.current = true; joinedAt.current = Date.now(); setPhase('in'); startLoop()
+    if (gone.current || leaving.current) { api.post(`/meetings/${mid}/leave`).catch(() => {}); return }
+    alive.current = true; startedAt.current = Date.now(); setPhase('in'); run()
   }
-
-  const autoJoin = useRef(new URLSearchParams(location.search).get('join') === '1')
+  const autoJoin = useRef(qs.get('join') === '1')
   useEffect(() => { if (autoJoin.current && phase === 'lobby' && media !== 'idle' && meeting) { autoJoin.current = false; join() } }, [media, meeting, phase])
 
   const leave = async () => {
-    alive.current = false; clearTimeout(loopRef.current)
+    if (leaving.current) return
+    leaving.current = true; alive.current = false; clearTimeout(loop.current); stopRing()
     if (recRef.current) { setSaving(true); await recRef.current.stop().catch(() => {}); setSaving(false) }
-    peers.current.forEach((_, k) => drop(k))
-    local.current?.getTracks().forEach(t => t.stop()); screenTrack.current?.stop()
+    peers.current.forEach((_, k) => drop(k)); stopAll()
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     await api.post(`/meetings/${mid}/leave`).catch(() => {})
-    nav(chatIdRef.current ? '/chat/' + chatIdRef.current : callRoomRef.current ? '/chat' : '/calendar', { replace: true })
+    const n = now.current; nav(n.meeting?.chat_id ? '/chat/' + n.meeting.chat_id : n.isCallRoom ? '/calls' : '/calendar', { replace: true })
   }
   useEffect(() => {
     const bye = () => { if (alive.current) fetch(`/api/meetings/${mid}/leave`, { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + auth.token() } }).catch(() => {}) }
     window.addEventListener('pagehide', bye)
-    return () => { window.removeEventListener('pagehide', bye); if (alive.current) { alive.current = false; clearTimeout(loopRef.current); peers.current.forEach((_, k) => drop(k)); bye() } }
+    return () => { window.removeEventListener('pagehide', bye); if (alive.current) { bye(); alive.current = false; clearTimeout(loop.current); peers.current.forEach((_, k) => drop(k)) } }
   }, [mid])
-  useEffect(() => { if (phase !== 'in') return; const t = setInterval(() => setSecs(Math.floor((Date.now() - joinedAt.current) / 1000)), 1000); return () => clearInterval(t) }, [phase])
 
   // ---------- controls
-  const swapVideo = (t: MediaStreamTrack | null) => { peers.current.forEach(p => p.vSender?.replaceTrack(t).catch(() => {})); setLocalView(new MediaStream(t ? [t] : [])) }
-  const toggleCam = async () => {
-    if (sharing) return toast('Stop sharing your screen first')
-    if (camTrack.current && camTrack.current.readyState === 'live') { setCamOn(v => !v); return }
-    if (!secure) return toast('Camera needs a secure (HTTPS) connection')
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } }), t = s.getVideoTracks()[0]
-      camTrack.current = t; local.current?.addTrack(t); if (!local.current) local.current = s
-      setCamOn(true); setMedia('ok'); swapVideo(t)
-    } catch { toast('Could not start the camera') }
+  const toggleCam = () => {
+    if (sharing) return toast('Your screen is being shared. Stop sharing to use the camera.')
+    if (!secure) return toast('The camera needs a secure (HTTPS) connection')
+    if (camOn && camFail && camFail !== 'stopped') { now.current.camOn = true; openCam(); return }   // pressed again after a failure: try again
+    if (camOn) { setCamOn(false); now.current.camOn = false; const t = cam.current; cam.current = null; t?.stop(); setCamFail(''); pushVideo() }
+    else { setCamOn(true); now.current.camOn = true; setHideWarn(false); openCam() }
   }
   const toggleMic = async () => {
-    if (!audioTrack()) {
-      if (!secure) return toast('Microphone needs a secure (HTTPS) connection')
-      try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }), t = s.getAudioTracks()[0]; if (!local.current) local.current = new MediaStream(); local.current.addTrack(t); peers.current.forEach(p => p.aSender?.replaceTrack(t).catch(() => {})); setMicOn(true); setMedia('ok') }
-      catch { toast('Could not start the microphone') }
-      return
-    }
-    setMicOn(v => !v)
+    if (live(mic.current)) return setMicOn(v => !v)
+    if (!secure) return toast('The microphone needs a secure (HTTPS) connection')
+    now.current.micOn = true; if (await openMic()) { setMicOn(true); setMedia('ok') }
   }
-  const mixed = useRef<{ ctx: AudioContext; track: MediaStreamTrack } | null>(null)
-  const [picker, setPicker] = useState<null | { id: string; name: string; screen: boolean; thumb: string }[]>(null)
-  const [pickId, setPickId] = useState(''), [withAudio, setWithAudio] = useState(false)
+  const pickDevice = (k: 'cam' | 'mic' | 'out', v: string) => { if (k === 'out') setOut(v); else if (k === 'mic') openMic(); else if (camOn && !sharing) openCam() }
+
   const stopShare = () => {
-    screenTrack.current?.stop(); screenTrack.current = null; setSharing(false); swapVideo(videoTrack())
-    if (mixed.current) { mixed.current.ctx.close().catch(() => {}); mixed.current = null; peers.current.forEach(p => p.aSender?.replaceTrack(audioTrack()).catch(() => {})) }
+    const t = screen.current; screen.current = null; if (t) { t.onended = null; t.stop() }
+    const m = mixed.current; mixed.current = null; if (m) { m.shared.stop(); m.ctx.close().catch(() => {}); pushAudio() }
+    setSharing(''); pushVideo()
+  }
+  const startShare = async (src: Source | null, audio: boolean): Promise<string> => {
+    try {
+      if (src) await desk().screen.pick(src.id, audio)
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio }), t = s.getVideoTracks()[0]
+      if (gone.current || leaving.current) { s.getTracks().forEach(x => x.stop()); return '' }
+      try { t.contentHint = 'detail' } catch { /* older browser */ }
+      screen.current = t; t.onended = stopShare
+      const sa = s.getAudioTracks()[0]
+      if (sa) {   // computer sound and my microphone, mixed into the one sound the others hear
+        const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination(); ctx.createMediaStreamSource(new MediaStream([sa])).connect(dest)
+        const mk = live(mic.current), node = mk ? ctx.createMediaStreamSource(new MediaStream([mk])) : null; node?.connect(dest)
+        mixed.current = { ctx, dest, mic: node, track: dest.stream.getAudioTracks()[0], shared: sa }; pushAudio()
+      }
+      setSharing(src ? src.name : 'your screen'); setDlg(''); pushVideo()
+      return ''
+    } catch (e: any) {
+      if (!src && (e?.name === 'NotAllowedError' || e?.name === 'AbortError')) return ''   // closed the browser's own window
+      return src ? 'That screen or window could not be shared. It may have been closed or minimised. Choose another one.' : 'Screen sharing could not start. Try again.'
+    }
   }
   const share = async () => {
     if (sharing) return stopShare()
-    if (!navigator.mediaDevices?.getDisplayMedia) return toast('Screen sharing is not available on this device')
-    const dk = (window as any).sprDesktop
-    if (dk?.screen) {   // desktop app: choose a screen or window ourselves
-      try { const l = await dk.screen.sources(); setPicker(l); setPickId(l[0]?.id || ''); setWithAudio(false) } catch { toast('Could not list screens') }
-      return
-    }
-    await startShare(false)
+    if (!canShare()) return toast('Screen sharing is not available on this device')
+    if (desk()?.screen) return setDlg('share')
+    const e = await startShare(null, true); if (e) toast(e)
   }
-  const startShare = async (audio: boolean, id?: string) => {
-    const dk = (window as any).sprDesktop
-    try {
-      if (id) await dk.screen.pick(id, audio)
-      const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio }), t = s.getVideoTracks()[0]
-      screenTrack.current = t; setSharing(true); swapVideo(t)
-      t.onended = stopShare
-      const sa = s.getAudioTracks()[0]
-      if (sa) {   // computer sound + your microphone, mixed into the one audio the others hear
-        const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination()
-        ctx.createMediaStreamSource(new MediaStream([sa])).connect(dest)
-        const mic = audioTrack(); if (mic) ctx.createMediaStreamSource(new MediaStream([mic])).connect(dest)
-        const mt = dest.stream.getAudioTracks()[0]; mixed.current = { ctx, track: mt }
-        peers.current.forEach(p => p.aSender?.replaceTrack(mt).catch(() => {}))
-      }
-    } catch { /* cancelled */ }
-  }
-  const say = async () => { const body = text.trim(); if (!body) return; setText(''); api.post(`/meetings/${mid}/messages`, { body }).then(poll).catch(e => toast(e.message)) }
+  const say = async () => { const body = text.trim(); if (!body) return; setText(''); api.post(`/meetings/${mid}/messages`, { body }).then(run).catch(e => { toast(e.message); setText(body) }) }
+  const fullscreen = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {})
+  useEffect(() => { const f = () => setFull(!!document.fullscreenElement); document.addEventListener('fullscreenchange', f); return () => document.removeEventListener('fullscreenchange', f) }, [])
 
-  // ---------- recording (this browser records the room and uploads it)
+  // ---------- recording (this computer records what it shows and uploads it)
   const startRec = async () => {
     if (!window.MediaRecorder) return toast('Recording is not supported in this browser')
     try { await api.post(`/meetings/${mid}/recording`, { on: true }) } catch (e: any) { return toast(e.message) }
     const cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720
-    const g = cv.getContext('2d')!, ac = new AudioContext(), dest = ac.createMediaStreamDestination(), hooked = new Set<string>()
-    const hook = (k: string, s: MediaStream) => { if (hooked.has(k) || !s.getAudioTracks().length) return; hooked.add(k); ac.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(dest) }
-    const lt = audioTrack(); if (lt) ac.createMediaStreamSource(new MediaStream([lt])).connect(dest)
-    peers.current.forEach((p, k) => hook(k, p.stream))
+    const g = cv.getContext('2d')!, ac = new AudioContext(), dest = ac.createMediaStreamDestination(), hooked = new Map<string, string>()
+    const hook = (k: string, s: MediaStream) => { const t = s.getAudioTracks()[0]; if (!t || hooked.get(k) === t.id) return; hooked.set(k, t.id); ac.createMediaStreamSource(new MediaStream([t])).connect(dest) }
+    const micIn = (t: MediaStreamTrack | null) => { if (t) hook('me', new MediaStream([t])) }
+    micIn(live(mic.current)); peers.current.forEach((p, k) => hook(k, p.stream))
     const draw = setInterval(() => {
-      const vids = [...document.querySelectorAll<HTMLVideoElement>('.room-stage video')].filter(v => v.readyState >= 2 && v.videoWidth > 0)
-      g.fillStyle = '#12060e'; g.fillRect(0, 0, cv.width, cv.height)
-      const n = vids.length || 1, cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols), w = cv.width / cols, h = cv.height / rows
-      vids.forEach((v, i) => { const sc = Math.min(w / v.videoWidth, h / v.videoHeight), dw = v.videoWidth * sc, dh = v.videoHeight * sc; g.drawImage(v, (i % cols) * w + (w - dw) / 2, Math.floor(i / cols) * h + (h - dh) / 2, dw, dh) })
+      const tiles = [...document.querySelectorAll<HTMLElement>('.room-stage .tile')]
+      g.fillStyle = '#1b0813'; g.fillRect(0, 0, cv.width, cv.height)
+      const n = tiles.length || 1, cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols), w = cv.width / cols, h = cv.height / rows
+      tiles.forEach((el, i) => {
+        const v = el.querySelector('video'), x = (i % cols) * w, y = Math.floor(i / cols) * h, name = el.dataset.name || ''
+        if (v && v.readyState >= 2 && v.videoWidth) { const sc = Math.min(w / v.videoWidth, h / v.videoHeight), dw = v.videoWidth * sc, dh = v.videoHeight * sc; g.drawImage(v, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh) }
+        g.fillStyle = '#fff'; g.font = '20px Poppins, sans-serif'; g.fillText(name, x + 16, y + h - 18, w - 32)
+      })
     }, 100)
     const stream = new MediaStream([...cv.captureStream(15).getVideoTracks(), ...dest.stream.getAudioTracks()])
     const mime = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(m => MediaRecorder.isTypeSupported(m))
@@ -285,27 +359,19 @@ export default function MeetingRoom({ me }: { me: User }) {
         const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' }), seconds = Math.round((Date.now() - t0) / 1000)
         await api.post(`/meetings/${mid}/recording`, { on: false }).catch(() => {})
         if (blob.size > 0) {
-          const fd = new FormData(); fd.append('file', blob, 'meeting.' + (blob.type.includes('mp4') ? 'mp4' : 'webm')); fd.append('seconds', String(seconds))
-          try { const r = await fetch(`/api/meetings/${mid}/recordings`, { method: 'POST', headers: { Authorization: 'Bearer ' + auth.token() }, body: fd }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Upload failed'); toast('Recording saved to the meeting') }
+          const fd = new FormData(); fd.append('file', blob, 'recording.' + (blob.type.includes('mp4') ? 'mp4' : 'webm')); fd.append('seconds', String(seconds))
+          try { const r = await fetch(`/api/meetings/${mid}/recordings`, { method: 'POST', headers: { Authorization: 'Bearer ' + auth.token() }, body: fd }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Upload failed'); toast(now.current.meeting?.chat_id ? 'Recording saved to the chat' : 'Recording saved') }
           catch (e: any) { toast(e.message || 'Recording could not be saved') }
         }
         res()
       }
       if (rec.state !== 'inactive') rec.stop(); else rec.onstop!(new Event('stop'))
     })
-    rec.start(5000); recRef.current = { rec, chunks, stop, hook, t0 }; setRecording(true)
+    rec.start(5000); recRef.current = { stop, hook, mic: micIn }; setRecording(true)
   }
-  const toggleRec = async () => { if (recording) { setSaving(true); await recRef.current?.stop(); setSaving(false) } else startRec() }
+  const toggleRec = async () => { setMore(false); if (recording) { setSaving(true); await recRef.current?.stop(); setSaving(false) } else startRec() }
 
-  // ---------- render
-  const tiles: { key: string; name: string; color: string; stream: MediaStream | null; local?: boolean; cam: boolean; st?: string }[] = []
-  const lv = !!localView?.getVideoTracks().length && (camOn || sharing)
-  tiles.push({ key: 'me', name: 'You', color: (me as any).pastel_color, stream: localView, local: true, cam: lv })
-  for (const p of parts) {
-    if (p.id === me.id) continue
-    const pr = peers.current.get(`${p.id}:${p.sid}`), vt = pr?.stream.getVideoTracks()[0]
-    tiles.push({ key: `${p.id}:${p.sid}`, name: p.name, color: p.pastel_color, stream: pr?.stream || null, cam: !!vt && !vt.muted && vt.readyState === 'live', st: pr ? pr.pc.connectionState : 'new' })
-  }
+  // ---------- add people
   useEffect(() => {
     if (!adding) return
     const t = setTimeout(() => api.get<{ people: User[] }>(`/people?q=${encodeURIComponent(q)}&limit=12`).then(r => setFound(((r as any).people || r) as User[])).catch(() => {}), 200)
@@ -313,107 +379,127 @@ export default function MeetingRoom({ me }: { me: User }) {
   }, [adding, q])
   const addPeople = async () => {
     if (!picked.length) return
-    try { const r = await api.post<{ added: number }>(`/meetings/${mid}/invite`, { user_ids: picked }); toast(r.added ? `Calling ${r.added} ${r.added === 1 ? 'person' : 'people'}…` : 'They are already in the call') ; setPicked([]); setAdding(false); setQ('') }
+    try { const r = await api.post<{ added: number }>(`/meetings/${mid}/invite`, { user_ids: picked }); toast(r.added ? `Calling ${r.added} ${r.added === 1 ? 'person' : 'people'}…` : 'They are already in the call'); setPicked([]); setAdding(false); setQ('') }
     catch (e: any) { toast(e.message) }
   }
-  const closeSide = () => setSide('')
-  const openSide = (s: 'chat' | 'people') => { setSide(side === s ? '' : s); if (s === 'chat') setUnread(0) }
+  const openSide = (s: 'chat' | 'people') => { setSide(side === s ? '' : s); setAdding(false); if (s === 'chat') setUnread(0) }
+  const chatEnd = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (side === 'chat') chatEnd.current?.scrollIntoView({ block: 'nearest' }) }, [msgs.length, side])
 
-  callRoomRef.current = isCallRoom
-  const calling = isCall && !answered
-  useEffect(() => { if (isCall && tiles.length > 1) setAnswered(true) }, [tiles.length])
+  // ---------- ringing the other person
+  const others = parts.filter(p => p.id !== me.id), calling = isCall && !answered
+  useEffect(() => { if (isCall && others.length && !answered) { setAnswered(true); startedAt.current = Date.now() } }, [others.length])
   useEffect(() => {
     if (!calling || noAnswer || err) { stopRing(); return }
     startRing(); const t = setTimeout(() => { stopRing(); setNoAnswer(true) }, 45000)
     return () => { clearTimeout(t); stopRing() }
   }, [calling, noAnswer, err])
-  // After "declined" or "no answer" the call closes by itself and returns to the chat
   useEffect(() => { if (!calling || !noAnswer) return; const t = setTimeout(leave, 3000); return () => clearTimeout(t) }, [calling, noAnswer])
+  useEffect(() => { if (phase !== 'in') return; const t = setInterval(() => setSecs(Math.max(0, Math.floor((Date.now() - startedAt.current) / 1000))), 1000); return () => clearInterval(t) }, [phase])
+
   const keys = useRef<(k: string) => void>(() => {}); keys.current = k => { k === 'm' ? toggleMic() : toggleCam() }
   useEffect(() => {
     if (phase !== 'in') return
-    const h = (e: KeyboardEvent) => { const k = e.key.toLowerCase(); if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || (k !== 'm' && k !== 'v') || (e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]')) return; e.preventDefault(); keys.current(k) }
+    const h = (e: KeyboardEvent) => { const k = e.key.toLowerCase(); if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || (k !== 'm' && k !== 'v') || (e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable],[role=dialog]')) return; e.preventDefault(); keys.current(k) }
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h)
   }, [phase])
-  if (calling) return <div className="room lobby calling"><div className="lobby-card" style={{ textAlign: 'center', alignItems: 'center' }}>
-    <div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo, pastel_color: '#f3dfb0' } as any} size={96} /></div>
-    <h2 style={{ margin: '14px 0 4px' }}>{callTo}</h2>
-    <p className="muted">{declined ? 'Declined your call' : noAnswer ? 'No answer' : media === 'idle' ? 'Starting the call…' : 'Calling…'}</p>
-    <div className="row" style={{ justifyContent: 'center', gap: 12, marginTop: 18 }}>
-      <button className="rbtn end" aria-label={noAnswer ? 'Close' : 'Cancel call'} title={noAnswer ? 'Close' : 'Cancel call'} onClick={leave}><Icon n="hangup" /></button></div>
-  </div></div>
-  if (err) return <div className="room lobby"><div className="lobby-card"><h2>Meeting</h2><p className="muted">{err}</p><button className="btn" onClick={() => nav('/calendar')}>Back to calendar</button></div></div>
+  // Gold ring around whoever is speaking. Set on the element directly, so the page is not redrawn four times a second.
+  useEffect(() => {
+    if (phase !== 'in') return
+    const last = new Map<string, number>()
+    const t = setInterval(() => peers.current.forEach((p, k) => {
+      const a = p.pc.getReceivers().find(r => r.track.kind === 'audio'), l = a?.getSynchronizationSources?.()[0]?.audioLevel || 0
+      if (l > .02) last.set(k, Date.now())
+      document.querySelector(`.room [data-key="${k}"]`)?.classList.toggle('speaking', Date.now() - (last.get(k) || 0) < 700)
+    }), 200)
+    return () => clearInterval(t)
+  }, [phase])
 
-  if (phase === 'lobby') return <div className="room lobby"><div className="lobby-card">
-    <h2>{meeting?.title || 'Meeting'}</h2>
-    {meeting && <p className="muted">{new Date(meeting.start_at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}, {fmtClock(meeting.start_at)} – {fmtClock(meeting.end_at)}, organised by {meeting.organizer_name}</p>}
-    <div className="preview">{lv ? <Video stream={localView} muted mirror /> : <div className="noprev"><Ava p={me as any} size={84} /></div>}</div>
-    {!secure && <div className="notice">Camera, microphone and recording need a secure (HTTPS) connection, which this address does not have yet. You can still join to watch, listen and chat.</div>}
-    {secure && media === 'none' && <div className="notice">No camera or microphone was found or access was blocked. You can still join to watch, listen and chat.</div>}
-    <div className="row" style={{ justifyContent: 'center', gap: 10, margin: '12px 0' }}>
-      <button className={'rbtn' + (micOn ? '' : ' off')} onClick={toggleMic} aria-label="Microphone"><Icon n={micOn ? 'mic' : 'micoff'} /></button>
-      <button className={'rbtn' + (camOn ? '' : ' off')} onClick={toggleCam} aria-label="Camera"><Icon n={camOn ? 'video' : 'videooff'} /></button></div>
-    <div className="row" style={{ justifyContent: 'center', gap: 8 }}><button className="btn ghost" onClick={() => { local.current?.getTracks().forEach(t => t.stop()); nav('/calendar') }}>Cancel</button><button className="btn" onClick={join}><Icon n="video" size={16} /> Join now</button></div>
-  </div></div>
+  // ---------- what to draw
+  const title = meeting?.title || callTo || (isCallRoom ? 'Call' : 'Meeting'), word = isCallRoom ? 'call' : 'meeting'
+  const sendingCam = camOn && !!live(cam.current), warn = camOn && !sharing && camFail && !hideWarn ? camWhy[camFail] : micFail && !hideWarn ? 'Your microphone is not working, so the others cannot hear you.' : ''
+  const mine: TileData = { key: 'me', name: me.name, label: 'You', color: (me as any).pastel_color, stream: localView, local: true, on: !!localView && (sendingCam || !!sharing), screen: !!sharing, muted: !micOn || micFail, note: camOn && camFail ? 'Camera not working' : camBusy ? 'Starting camera…' : '' }
+  const tiles: TileData[] = [mine, ...others.map(p => {
+    const pr = peers.current.get(`${p.id}:${p.sid}`), st = readState(p.state), vt = pr?.stream.getVideoTracks()[0], cs = pr?.pc.connectionState
+    const waiting = cs === 'connected' ? (pr!.stalled ? 'Video is paused. Reconnecting…' : '') : cs === 'disconnected' || cs === 'failed' || (pr && tries.current.has(`${p.id}`)) ? 'Reconnecting…' : 'Connecting…'
+    return { key: `${p.id}:${p.sid}`, name: p.name, label: p.name, color: p.pastel_color, stream: pr?.stream || null, on: !!vt && (st ? st.cam === 1 || st.screen : !vt.muted && vt.readyState === 'live'), screen: !!st?.screen, muted: !!st && !st.mic, wait: waiting, note: st?.cam === 2 ? 'Camera could not start' : 'Camera is off' }
+  })]
+  const n = tiles.length, presenter = tiles.find(t => t.screen && !t.local), focus = tiles.find(t => t.key === pin) || (n > 2 ? presenter : undefined), pip = n <= 2 && !pin
+  const lostName = lost.filter(i => i !== me.id && !others.some(p => p.id === i)).map(i => meeting?.attendees?.find(a => a.id === i)?.name || 'The other person')[0]
+  const lab = (on: boolean, a: string, b: string) => on ? a : b
 
-  const n = tiles.length
-  return <div className="room">
-    <div className="room-top">
-      <b>{meeting?.title || 'Meeting'}</b><span className="muted">{fmtDur(secs)}</span><span className="muted">{parts.length} in the {isCallRoom ? 'call' : 'room'}</span>
+  const Ctl = (p: { n: string; label: string; aria: string; onClick: () => void; cls?: string; tip?: string; disabled?: boolean; badge?: number; pressed?: boolean }) =>
+    <button className={'rbtn ' + (p.cls || '')} onClick={p.onClick} aria-label={p.aria} aria-pressed={p.pressed} title={p.tip || p.aria} disabled={p.disabled}><span className="ico"><Icon n={p.n} size={21} />{!!p.badge && <em>{p.badge}</em>}</span><small>{p.label}</small></button>
+  const micCtl = Ctl({ n: lab(micOn && !micFail, 'mic', 'micoff'), label: 'Mic', aria: lab(micOn && !micFail, 'Mute', 'Unmute'), tip: lab(micOn && !micFail, 'Mute (M)', 'Unmute (M)'), cls: lab(micOn && !micFail, '', 'off'), onClick: toggleMic })
+  const camCtl = Ctl({ n: lab(sendingCam, 'video', 'videooff'), label: 'Camera', aria: lab(sendingCam, 'Turn camera off', 'Turn camera on'), tip: lab(sendingCam, 'Turn camera off (V)', 'Turn camera on (V)'), cls: lab(sendingCam, '', 'off'), disabled: camBusy && !sendingCam, onClick: toggleCam })
+  const banner = warn && <div className="rbanner" role="alert"><Icon n={micFail && !camFail ? 'micoff' : 'videooff'} size={18} /><span>{warn}</span>
+    <button onClick={() => { if (camOn && camFail) openCam(); if (micFail) openMic().then(ok => ok && setMicOn(true)) }} disabled={camBusy}>{camBusy ? 'Trying…' : 'Try again'}</button><button className="icon-btn" aria-label="Hide this message" onClick={() => setHideWarn(true)}><Icon n="x" size={16} /></button></div>
+  const wrap = (cls: string, body: any) => createPortal(<div ref={roomEl} className={'room ' + cls}>{body}{dlg === 'share' && <ShareDialog load={() => desk().screen.sources()} onShare={startShare} onClose={() => setDlg('')} />}{dlg === 'devices' && <DeviceDialog out={'setSinkId' in HTMLMediaElement.prototype} onPick={pickDevice} onClose={() => setDlg('')} />}</div>, document.body)
+
+  if (err) return wrap('lobby', <div className="lobby-card"><h2>{/ended/i.test(err) ? 'Call ended' : isCallRoom ? 'Call' : 'Could not open this'}</h2><p className="muted">{err}</p><div className="acts"><button className="btn" onClick={() => nav(isCallRoom ? '/calls' : '/calendar')}>{isCallRoom ? 'Back to calls' : 'Back to calendar'}</button></div></div>)
+
+  if (calling) return wrap('calling', <>
+    {banner}
+    <div className="ring-stage"><div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo || title, pastel_color: '#f3dfb0' } as any} size={128} /></div>
+      <h1>{callTo || title}</h1><p role="status">{declined ? 'Declined your call' : noAnswer ? 'No answer' : media === 'idle' ? 'Starting the call…' : 'Calling…'}</p></div>
+    {mine.on && <div className="ring-self"><Tile t={mine} size={56} cls="" out={out} /></div>}
+    <div className="room-bar">{!noAnswer && <>{micCtl}{camCtl}</>}{Ctl({ n: 'hangup', label: noAnswer ? 'Close' : 'Cancel', aria: noAnswer ? 'Close' : 'Cancel call', cls: 'end', onClick: leave })}</div></>)
+
+  if (phase === 'lobby') return wrap('lobby', autoJoin.current || isCallRoom && qs.get('join') === '1' ? <div className="ring-stage"><div className="call-ava pulse"><Ava p={{ name: title, pastel_color: '#f3dfb0' } as any} size={112} /></div><h1>{title}</h1><p role="status">Connecting…</p></div> : <div className="lobby-card">
+    <h2>{title}</h2>
+    {meeting && !isCallRoom && <p className="muted">{new Date(meeting.start_at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}, {fmtClock(meeting.start_at)} – {fmtClock(meeting.end_at)}, organised by {meeting.organizer_name}</p>}
+    <div className="preview"><Tile t={{ ...mine, label: me.name }} size={84} cls="" out={out} /></div>
+    {!secure && <div className="notice">Camera, microphone and recording need a secure (HTTPS) address. You can still join to watch, listen and chat.</div>}
+    {secure && warn && <div className="notice">{warn} You can still join.</div>}
+    <div className="lobby-ctl">{micCtl}{camCtl}{Ctl({ n: 'settings', label: 'Devices', aria: 'Devices', onClick: () => setDlg('devices') })}</div>
+    <div className="acts"><button className="btn ghost" onClick={() => { stopAll(); nav(isCallRoom ? '/calls' : '/calendar') }}>Cancel</button><button className="btn" disabled={media === 'idle'} onClick={join}><Icon n={isCallRoom ? 'phone' : 'video'} size={16} /> Join now</button></div>
+  </div>)
+
+  const draw = (t: TileData, cls: string, size: number) => <Tile key={t.key} t={t} cls={cls} size={size} out={out} pinned={pin === t.key} onPin={n > 2 || (!t.local && pin) ? () => setPin(pin === t.key ? '' : t.key) : undefined} />
+  return wrap('', <>
+    <header className="room-top">
+      <div className="rt-name"><b>{title}</b><span>{fmtDur(secs)}{n > 2 || !isCallRoom ? `, ${n} ${n === 1 ? 'person' : 'people'}` : ''}</span></div>
       {recBy && <span className="recbadge"><i /> {recBy === me.id ? 'You are recording' : `${recName || 'Someone'} is recording`}</span>}
-    </div>
+      <button className="rt-add" onClick={() => { setSide('people'); setAdding(true) }} aria-label="Add people"><Icon n="userplus" size={18} /><span>Add people</span></button>
+    </header>
+    {sharing && <div className="rshare" role="status"><Icon n="screen" size={18} /><span>You are sharing {sharing === 'your screen' ? sharing : <b>{sharing}</b>}. Everyone in the {word} can see it.</span><button onClick={stopShare}>Stop sharing</button></div>}
+    {offline ? <div className="rbanner" role="alert"><Icon n="refresh" size={18} /><span>Your internet connection dropped. Trying to get you back…</span></div> : banner}
     <div className="room-main">
-      <div className={'room-stage g' + Math.min(n, 6) + (isCallRoom && n === 2 ? ' pip' : '')} data-n={n}>
-        {tiles.map(t => <div key={t.key} className="tile">
-          {t.stream && !!t.stream.getVideoTracks().length && <Video stream={t.stream} muted mirror={t.local && !sharing} fit={t.local && sharing} />}
-          {!t.cam && <div className="noprev"><Ava p={{ name: t.local ? me.name : t.name, pastel_color: t.color }} size={n > 2 ? 64 : 110} /></div>}
-          {!t.local && t.stream && <RemoteAudio stream={t.stream} />}
-          {!t.local && t.st !== 'connected' && <span className="tstate">{t.st === 'failed' || t.st === 'disconnected' ? 'Reconnecting…' : 'Connecting…'}</span>}
-          <span className="tname">{t.local && !micOn && <Icon n="micoff" size={13} />}{t.name}</span></div>)}
-        {n === 1 && <div className="alone">You are the only one here. Share the link or invite people from the calendar.</div>}
+      <div className={'room-stage ' + (pip ? 'pip' : focus ? 'focus' : 'g' + Math.min(n, 9))} data-n={n}>
+        {n === 1 && <div className="ring-stage">{lostName ? <><div className="call-ava pulse"><Ava p={{ name: lostName, pastel_color: '#f3dfb0' } as any} size={112} /></div><h1>{lostName}</h1><p role="status">Lost connection. Waiting for them to come back…</p></>
+          : <><h1>{isCallRoom ? 'Waiting for others' : 'You are the first one here'}</h1><p>{isCallRoom ? 'They will appear here when they answer.' : 'Others will appear here as they join. Use Add people to ask someone in now.'}</p></>}</div>}
+        {focus ? <>{draw(focus, 'main', 120)}<div className="strip">{tiles.filter(t => t !== focus).map(t => draw(t, '', 48))}</div></>
+          : tiles.map(t => draw(t, pip ? (t.local ? 'self' : 'main') : '', pip ? (t.local ? 48 : 144) : n > 4 ? 72 : 96))}
       </div>
-      {side && <aside className="room-side">
-        <div className="info-top"><h3>{side === 'chat' ? 'Meeting chat' : 'People'}</h3><button className="icon-btn" aria-label="Close" onClick={closeSide}><Icon n="x" size={18} /></button></div>
-        {side === 'people' ? <div className="plist" style={{ padding: 8 }}>
-          {parts.map(p => <div key={p.id} className="prow"><Ava p={p} size={34} /><span><b>{p.name}{p.id === me.id && ' (you)'}</b><small>{p.title || 'User'}</small></span></div>)}
-          <button className="btn" style={{ margin: '10px 0' }} onClick={() => setAdding(a => !a)}><Icon n="userplus" size={16} /> Add people</button>
-          {adding && <div>
-            <input value={q} placeholder="Search by name" autoFocus onChange={e => setQ(e.target.value)} style={{ width: '100%', marginBottom: 6 }} />
-            {found.filter(f => f.id !== me.id && !parts.some(p => p.id === f.id)).map(f => <label key={f.id} className="prow" style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={picked.includes(f.id)} onChange={() => setPicked(v => v.includes(f.id) ? v.filter(i => i !== f.id) : [...v, f.id])} />
-              <Ava p={f} size={30} /><span><b>{f.name}</b><small>{f.title || 'User'}</small></span></label>)}
-            <button className="btn" disabled={!picked.length} onClick={addPeople}>Call {picked.length || ''} selected</button>
-          </div>}
+      {side && <aside className="room-side" aria-label={side === 'chat' ? 'Chat' : 'People'}>
+        <div className="info-top"><h3>{side === 'chat' ? (isCallRoom ? 'Call chat' : 'Meeting chat') : adding ? 'Add people' : 'People'}</h3><button className="icon-btn" aria-label="Close" onClick={() => { setSide(''); setAdding(false) }}><Icon n="x" size={18} /></button></div>
+        {side === 'people' ? <div className="plist">
+          {!adding ? <>{parts.map(p => { const st = p.id === me.id ? { mic: micOn && !micFail } : readState(p.state); return <div key={p.id} className="prow"><Ava p={p} size={36} /><span><b>{p.name}{p.id === me.id && ' (you)'}</b><small>{p.title || 'User'}</small></span>{st && !st.mic && <Icon n="micoff" size={16} />}</div> })}
+            <button className="btn" onClick={() => setAdding(true)}><Icon n="userplus" size={16} /> Add people</button></>
+            : <><input value={q} placeholder="Search by name" autoFocus onChange={e => setQ(e.target.value)} />
+              <div className="pfound">{found.filter(f => f.id !== me.id && !parts.some(p => p.id === f.id)).map(f => <label key={f.id} className="prow">
+                <input type="checkbox" checked={picked.includes(f.id)} onChange={() => setPicked(v => v.includes(f.id) ? v.filter(i => i !== f.id) : [...v, f.id])} />
+                <Ava p={f} size={32} /><span><b>{f.name}</b><small>{f.title || 'User'}</small></span></label>)}</div>
+              <div className="acts"><button className="btn ghost" onClick={() => { setAdding(false); setPicked([]) }}>Back</button><button className="btn" disabled={!picked.length} onClick={addPeople}>Call {picked.length || ''} selected</button></div></>}
         </div> : <>
-          <div className="rchat">{!msgs.length && <div className="empty">Messages here are visible to everyone in the meeting.</div>}
-            {msgs.map(m => <div key={m.id} className={'rmsg' + (m.user_id === me.id ? ' mine' : '')}><b>{m.user_id === me.id ? 'You' : m.name}</b><span>{m.body}</span></div>)}</div>
-          <div className="cin" style={{ padding: 8 }}><input value={text} placeholder="Type a message" onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && say()} /><button className="btn send" aria-label="Send" disabled={!text.trim()} onClick={say}><Icon n="send" size={18} /></button></div></>}
+          <div className="rchat">{!msgs.length && <div className="empty">Messages here are visible to everyone in the {word}.</div>}
+            {msgs.map(m => <div key={m.id} className={'rmsg' + (m.user_id === me.id ? ' mine' : '')}><b>{m.user_id === me.id ? 'You' : m.name}</b><span>{m.body}</span></div>)}<div ref={chatEnd} /></div>
+          <div className="cin"><input value={text} placeholder="Type a message" autoFocus onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && say()} /><button className="btn send" aria-label="Send" disabled={!text.trim()} onClick={say}><Icon n="send" size={18} /></button></div></>}
       </aside>}
     </div>
     <div className="room-bar">
-      <button className={'rbtn' + (micOn ? '' : ' off')} onClick={toggleMic} aria-label={micOn ? 'Mute' : 'Unmute'} title={micOn ? 'Mute (M)' : 'Unmute (M)'}><Icon n={micOn ? 'mic' : 'micoff'} /></button>
-      <button className={'rbtn' + (camOn ? '' : ' off')} onClick={toggleCam} aria-label={camOn ? 'Turn camera off' : 'Turn camera on'} title={camOn ? 'Turn camera off (V)' : 'Turn camera on (V)'}><Icon n={camOn ? 'video' : 'videooff'} /></button>
-      {picker && <div className="modal-bg" onClick={() => setPicker(null)} style={{ position: 'fixed', inset: 0, background: '#0009', zIndex: 60, display: 'grid', placeItems: 'center' }}>
-        <div onClick={e => e.stopPropagation()} style={{ background: '#242424', color: '#fff', borderRadius: 12, padding: 18, width: 'min(760px, 94vw)', maxHeight: '86vh', overflow: 'auto' }}>
-          <b style={{ fontSize: 17 }}>Share your screen</b>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10, margin: '12px 0' }}>
-            {picker.map(x => <button key={x.id} onClick={() => setPickId(x.id)} style={{ background: pickId === x.id ? '#5b1a3a' : '#333', border: pickId === x.id ? '2px solid #d4a017' : '2px solid transparent', borderRadius: 8, padding: 6, color: '#fff', textAlign: 'left', cursor: 'pointer' }}>
-              {x.thumb ? <img src={x.thumb} alt="" style={{ width: '100%', borderRadius: 4, display: 'block' }} /> : <div style={{ height: 100 }} />}
-              <div style={{ fontSize: 12, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.screen && <Icon n="screen" size={13} />} {x.name}</div></button>)}
-          </div>
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 14 }}><input type="checkbox" checked={withAudio} onChange={e => setWithAudio(e.target.checked)} /> Share computer sound <small style={{ opacity: .7 }}>(use headphones to avoid echo)</small></label>
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
-            <button className="btn" onClick={() => setPicker(null)}>Cancel</button>
-            <button className="btn primary" disabled={!pickId} onClick={() => { const id = pickId; setPicker(null); startShare(withAudio, id) }}>Share</button>
-          </div>
-        </div></div>}
-      <button className={'rbtn' + (sharing ? ' on' : '')} onClick={share} aria-label="Share screen" title="Share screen"><Icon n="screen" /></button>
-      <button className={'rbtn' + (recording ? ' rec' : '')} disabled={saving || (!!recBy && recBy !== me.id)} onClick={toggleRec} aria-label={recording ? 'Stop recording' : 'Record'} title={recBy && recBy !== me.id ? `${recName} is recording` : recording ? 'Stop recording' : 'Record'}><Icon n={recording ? 'stop' : 'record'} /></button>
-      <button className={'rbtn' + (side === 'chat' ? ' on' : '')} onClick={() => openSide('chat')} aria-label="Chat" title="Chat"><Icon n="chat" />{unread > 0 && <em>{unread}</em>}</button>
-      <button className={'rbtn' + (side === 'people' ? ' on' : '')} onClick={() => openSide('people')} aria-label="People" title="People"><Icon n="users" /></button>
-      {isCallRoom && <button className="rbtn" onClick={() => { setSide('people'); setAdding(true) }} aria-label="Add people" title="Add people"><Icon n="userplus" /></button>}
-      <button className="rbtn end" onClick={leave} disabled={saving} aria-label="Leave" title="Leave"><Icon n="hangup" /></button>
+      {micCtl}{camCtl}
+      {canShare() && Ctl({ n: 'screen', label: sharing ? 'Stop' : 'Share', aria: 'Share screen', tip: sharing ? 'Stop sharing' : 'Share your screen', cls: sharing ? 'on' : '', pressed: !!sharing, onClick: share })}
+      <i className="sep" />
+      {Ctl({ n: 'chat', label: 'Chat', aria: 'Chat', cls: side === 'chat' ? 'on' : '', badge: unread, pressed: side === 'chat', onClick: () => openSide('chat') })}
+      {Ctl({ n: 'users', label: 'People', aria: 'People', cls: side === 'people' ? 'on' : '', pressed: side === 'people', onClick: () => openSide('people') })}
+      <div className="rmore">{Ctl({ n: recording ? 'record' : 'more', label: 'More', aria: 'More', cls: recording ? 'rec' : more ? 'on' : '', onClick: () => setMore(m => !m) })}
+        {more && <><div className="rmore-bg" onClick={() => setMore(false)} /><div className="rmenu" role="menu">
+          <button role="menuitem" disabled={saving || (!!recBy && recBy !== me.id)} onClick={toggleRec}><Icon n={recording ? 'stop' : 'record'} size={18} /><span>{recording ? 'Stop recording' : 'Record'}{recBy && recBy !== me.id && <small>{recName} is recording</small>}</span></button>
+          <button role="menuitem" onClick={() => { setMore(false); setDlg('devices') }}><Icon n="settings" size={18} /><span>Camera, mic and speaker</span></button>
+          {document.fullscreenEnabled && <button role="menuitem" onClick={() => { setMore(false); fullscreen() }}><Icon n="expand" size={18} /><span>{full ? 'Exit full screen' : 'Full screen'}</span></button>}</div></>}</div>
+      {Ctl({ n: 'hangup', label: 'Leave', aria: 'Leave', cls: 'end', disabled: saving, onClick: leave })}
     </div>
-    {saving && <div className="room-saving">Saving the recording…</div>}
-  </div>
+    {saving && <div className="room-saving" role="status">Saving the recording…</div>}
+  </>)
 }

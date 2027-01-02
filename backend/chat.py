@@ -494,7 +494,7 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
     items, calls = [], []
     cx = q1("SELECT COALESCE(MAX(id),0) AS n FROM meetings")["n"]
     ringing = [r["id"] for r in q("""SELECT mt.id FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
-                  WHERE mt.instant=1 AND mt.cancelled=0 AND mt.ended_at IS NULL AND a.response='pending' AND mt.organizer_id<>:u AND COALESCE(a.invited_at,mt.start_at)>=:t
+                  WHERE (mt.instant=1 OR a.invited_at IS NOT NULL) AND mt.cancelled=0 AND mt.ended_at IS NULL AND a.response='pending' AND mt.organizer_id<>:u AND COALESCE(a.invited_at,mt.start_at)>=:t
                   AND (COALESCE(a.invited_at,mt.start_at)>=:g OR EXISTS (SELECT 1 FROM meeting_presence p WHERE p.meeting_id=mt.id AND p.last_seen>=:f))""",
                   u=u["id"], t=now - timedelta(seconds=45), g=now - timedelta(seconds=15), f=now - timedelta(seconds=15))]
     if call >= 0 and st != "dnd":   # someone just started a meeting with this person in it: ring
@@ -516,8 +516,9 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
             title = r["sender"] if r["kind"] == "direct" else f'{r["sender"]} in {r["cname"] or "chat"}'
             items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}', "chat_id": r["chat_id"]})
     if note >= 0 and st != "dnd":
-        for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' ORDER BY id LIMIT 5", u=u["id"], a=note):
-            path = f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/notifications')
+        for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' AND message NOT LIKE '% added you to a call.%' ORDER BY id LIMIT 5", u=u["id"], a=note):
+            mt = q1("SELECT instant FROM meetings WHERE id=:i", i=r["meeting_id"]) if r["meeting_id"] else None
+            path = "/calls" if mt and mt["instant"] else f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/notifications')
             items.append({"title": "SPR Workspace", "body": (r["message"] or "")[:160], "path": path})
     return {"msg": mx, "note": nx, "call": cx, "items": items, "calls": calls, "ringing": ringing, "status": st}
 

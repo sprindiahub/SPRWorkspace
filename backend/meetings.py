@@ -99,8 +99,30 @@ def _live_count(mid: int) -> int:
     return q1("SELECT COUNT(*) AS n FROM meeting_presence WHERE meeting_id=:m AND last_seen>=:c", m=mid, c=_fresh_cut())["n"]
 
 
+def _is_audio(mt: dict) -> bool:
+    return bool(mt.get("instant")) and (mt["title"] or "").startswith("Audio call")
+
+
+def _call_title(mt: dict, u: Optional[dict]) -> str:
+    """What this person should see. A call is named after the other side: the group, or the people in it."""
+    if not mt.get("instant") or not u:
+        return mt["title"]
+    if mt["chat_id"]:
+        c = q1("SELECT name,kind FROM chats WHERE id=:i", i=mt["chat_id"])
+        if c and c["kind"] != "direct" and c["name"]:
+            return c["name"]
+    names = [a["name"] for a in _attendees(mt["id"]) if a["id"] not in (u["id"], mt["organizer_id"])]
+    if mt["organizer_id"] != u["id"]:
+        org = q1("SELECT name FROM users WHERE id=:i", i=mt["organizer_id"])
+        if org:
+            names.insert(0, org["name"])
+    if not names:
+        return mt["title"]
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
 def _shape(mt: dict, u: Optional[dict] = None, full: bool = True) -> dict:
-    out = {"id": mt["id"], "title": mt["title"], "description": mt["description"], "start_at": mt["start_at"], "end_at": mt["end_at"],
+    out = {"id": mt["id"], "title": _call_title(mt, u), "audio": _is_audio(mt), "description": mt["description"], "start_at": mt["start_at"], "end_at": mt["end_at"],
            "organizer_id": mt["organizer_id"], "chat_id": mt["chat_id"], "recurrence": mt["recurrence"],
            "repeat_until": mt["repeat_until"], "cancelled": bool(mt["cancelled"]), "instant": bool(mt.get("instant")), "live": _live_count(mt["id"])}
     org = q1("SELECT name FROM users WHERE id=:i", i=mt["organizer_id"])
@@ -306,7 +328,7 @@ def status(ids: str = "", u: dict = Depends(m.signed_in)):
         live = _live_count(i)
         state = "cancelled" if mt["cancelled"] else "live" if (live or (mt["call_started_at"] and not mt["ended_at"])) else "ended" if mt["ended_at"] else "scheduled"
         recs = q("SELECT id,seconds,size FROM recordings WHERE meeting_id=:m ORDER BY id", m=i)
-        out[i] = m.clean_deep({"state": state, "title": mt["title"], "start_at": mt["call_started_at"] or mt["start_at"], "end_at": mt["ended_at"],
+        out[i] = m.clean_deep({"state": state, "call": bool(mt["instant"]), "audio": _is_audio(mt), "title": _call_title(mt, u), "start_at": mt["call_started_at"] or mt["start_at"], "end_at": mt["ended_at"],
                                "seconds": int((mt["ended_at"] - mt["call_started_at"]).total_seconds()) if mt["ended_at"] and mt["call_started_at"] else 0,
                                "live": live, "recordings": recs})
     return {"status": out}
@@ -334,7 +356,7 @@ def call_history(u: dict = Depends(m.signed_in)):
         start = mt["call_started_at"] or mt["start_at"]
         secs = int((mt["ended_at"] - mt["call_started_at"]).total_seconds()) if mt["ended_at"] and mt["call_started_at"] else 0
         out.append(m.clean_deep({"id": mt["id"], "direction": way, "answered": answered,
-                                 "title": mt["title"], "start_at": start, "seconds": secs if answered else 0, "live": mt["ended_at"] is None and bool(mt["had_joined"]),
+                                 "title": _call_title(mt, u), "start_at": start, "seconds": secs if answered else 0, "live": mt["ended_at"] is None and bool(mt["had_joined"]),
                                  "chat_id": mt["chat_id"], "people": ppl[:4], "count": len(ppl)}))
     return {"calls": out}
 
@@ -401,33 +423,34 @@ def decline_call(mid: int, u: dict = Depends(m.signed_in)):
 
 @router.post("/api/meetings/instant")
 def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
-    """Meet now: from a chat (everyone in it) or with picked people."""
+    """Call now: everyone in a chat, or picked people. This is a phone-style call, never a calendar meeting."""
+    word = "Audio call" if b.audio else "Call"
     ids = set(b.attendee_ids)
     name = (b.title or "").strip()
     if b.chat_id:
         c = q1("SELECT * FROM chats WHERE id=:i", i=b.chat_id)
         if not c or not _chat_member(b.chat_id, u["id"]):
-            raise HTTPException(403, "You can only start a meeting in a chat you are in")
+            raise HTTPException(403, "You can only start a call in a chat you are in")
         ids |= {r["user_id"] for r in q("SELECT user_id FROM chat_members WHERE chat_id=:c AND removed=0", c=b.chat_id)}
         if not name:
-            name = f"Meeting in {c['name']}" if c["name"] else (f"Audio call with {u['name']}" if b.audio else f"Call with {u['name']}")
+            name = f"{word} in {c['name']}" if c["name"] else f"{word} with {u['name']}"
     ids.discard(u["id"])
     if ids:
         ids &= {r["id"] for r in q("SELECT id FROM users WHERE is_active=1 AND id IN (" + ",".join(str(int(i)) for i in ids) + ")")}
     now = datetime.utcnow().replace(microsecond=0)
-    title = name or f"Meeting with {u['name']}"
+    meet = not ids and not b.chat_id               # "Meet now" in the calendar: a real meeting, nobody is being called
+    title = name or f"{'Meeting' if meet else word} with {u['name']}"
     mid = insert(db.meetings, title=title, start_at=now, end_at=now + timedelta(hours=1), organizer_id=u["id"],
-                 chat_id=b.chat_id or None, recurrence="none", cancelled=0, reminded=1, call_started_at=now, had_joined=0, instant=1)
+                 chat_id=b.chat_id or None, recurrence="none", cancelled=0, reminded=1, call_started_at=now, had_joined=0, instant=0 if meet else 1)
     for i in ids:
-        insert(db.meeting_attendees, meeting_id=mid, user_id=i, response="pending")
-        _notify(i, mid, f"{u['name']} started a meeting: {title}. Join now")
+        insert(db.meeting_attendees, meeting_id=mid, user_id=i, response="pending")      # the ring tells them; a missed call is logged if they do not answer
     if b.chat_id:
         import chat
         chat.event(b.chat_id, u, "call", "Audio call started" if b.audio else "Call started", ref=mid)
     try:
         import push
         push.send([k for k in ids if __import__('chat')._status_of(k) != 'dnd'], {"type": "call", "id": mid, "who": u["name"], "audio": bool(b.audio), "title": f'{u["name"]} is calling',
-                              "body": ("Audio call" if b.audio else "Video call") + f" - {title}",
+                              "body": "Audio call" if b.audio else "Video call",
                               "url": f"/meet/{mid}" + ("?audio=1" if b.audio else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
     except Exception:
         pass
@@ -524,6 +547,8 @@ def join(mid: int, u: dict = Depends(m.signed_in)):
     mt = _see(mid, u)
     if mt["cancelled"]:
         raise HTTPException(400, "This meeting was cancelled")
+    if mt["instant"] and mt["ended_at"]:           # a finished call stays finished; ring again to talk again
+        raise HTTPException(400, "This call has ended")
     now = datetime.utcnow()
     sid = secrets.token_hex(8)
     if not _live_count(mid):                       # first one in: a new call begins (or the first call is joined)
@@ -533,6 +558,7 @@ def join(mid: int, u: dict = Depends(m.signed_in)):
         else:
             x("UPDATE meetings SET had_joined=1 WHERE id=:m", m=mid)
     x("DELETE FROM meeting_presence WHERE meeting_id=:m AND user_id=:u", m=mid, u=u["id"])
+    LOST.pop((mid, u["id"]), None)
     insert(db.meeting_presence, meeting_id=mid, user_id=u["id"], sid=sid, joined_at=now, last_seen=now)
     if q1("SELECT id FROM meeting_attendees WHERE meeting_id=:m AND user_id=:u AND response='pending'", m=mid, u=u["id"]):
         x("UPDATE meeting_attendees SET response='accepted' WHERE meeting_id=:m AND user_id=:u", m=mid, u=u["id"])
@@ -566,11 +592,12 @@ def invite(mid: int, b: InviteIn, u: dict = Depends(m.signed_in)):
             x("UPDATE meeting_attendees SET response='pending', invited_at=:n WHERE meeting_id=:m AND user_id=:u", n=now, m=mid, u=i)
         else:
             insert(db.meeting_attendees, meeting_id=mid, user_id=i, response="pending", invited_at=now)
-        _notify(i, mid, f"{u['name']} added you to a call. Join now")
+        if not mt["instant"]:
+            _notify(i, mid, f"{u['name']} asked you to join {mt['title']}")
         added.append(i)
     try:
         import push
-        au = (mt["title"] or "").startswith("Audio call")
+        au = _is_audio(mt)
         push.send([k for k in added if __import__('chat')._status_of(k) != 'dnd'], {"type": "call", "id": mid, "who": u["name"], "audio": au, "title": f'{u["name"]} is calling',
                   "body": "Added you to a call", "url": f"/meet/{mid}" + ("?audio=1" if au else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
     except Exception:
@@ -581,6 +608,7 @@ def invite(mid: int, b: InviteIn, u: dict = Depends(m.signed_in)):
 @router.post("/api/meetings/{mid}/leave")
 def leave(mid: int, u: dict = Depends(m.signed_in)):
     _see(mid, u)
+    LOST.pop((mid, u["id"]), None)
     x("DELETE FROM meeting_presence WHERE meeting_id=:m AND user_id=:u", m=mid, u=u["id"])
     x("UPDATE meetings SET recording_by=NULL WHERE id=:m AND recording_by=:u", m=mid, u=u["id"])
     if not _live_count(mid):
@@ -589,20 +617,32 @@ def leave(mid: int, u: dict = Depends(m.signed_in)):
     return {"ok": True}
 
 
+LOST, LOST_SECS = {}, 25          # (meeting, user) -> when they dropped off
+STATE_RE = re.compile(r"^[a-z0-9:,]{1,40}$")
+
+
 @router.get("/api/meetings/{mid}/poll")
-def poll(mid: int, sig: int = 0, msg: int = 0, u: dict = Depends(m.signed_in)):
+def poll(mid: int, sig: int = 0, msg: int = 0, st: str = "", u: dict = Depends(m.signed_in)):
     mt = _see(mid, u)
     me = q1("SELECT * FROM meeting_presence WHERE meeting_id=:m AND user_id=:u", m=mid, u=u["id"])
     if not me:
         raise HTTPException(409, "Join the meeting first")
     now = datetime.utcnow()
-    x("UPDATE meeting_presence SET last_seen=:t WHERE id=:i", t=now, i=me["id"])
+    if st and st != me["state"] and STATE_RE.match(st):
+        x("UPDATE meeting_presence SET last_seen=:t, state=:s WHERE id=:i", t=now, s=st, i=me["id"])
+    else:
+        x("UPDATE meeting_presence SET last_seen=:t WHERE id=:i", t=now, i=me["id"])
+    for g in q("SELECT user_id FROM meeting_presence WHERE meeting_id=:m AND last_seen<:c", m=mid, c=_fresh_cut()):
+        LOST[(mid, g["user_id"])] = now            # went silent without hanging up: give them a moment to come back
+    for k in [k for k, t in list(LOST.items()) if (now - t).total_seconds() > LOST_SECS]:
+        LOST.pop(k, None)
     x("DELETE FROM meeting_presence WHERE meeting_id=:m AND last_seen<:c", m=mid, c=_fresh_cut())
     x("DELETE FROM meeting_signals WHERE created_at<:c", c=now - timedelta(minutes=3))
-    parts = q("""SELECT p.user_id AS id, p.sid, p.joined_at, us.name, us.pastel_color, us.title FROM meeting_presence p
-                 JOIN users us ON us.id=p.user_id WHERE p.meeting_id=:m ORDER BY p.joined_at, p.id""", m=mid)
+    # signals first: then whoever sent one is always in the list below, and no offer is thrown away as a stranger's
     sigs = q("""SELECT id,from_user,sid,kind,payload FROM meeting_signals WHERE meeting_id=:m AND to_user=:u AND id>:a ORDER BY id LIMIT 200""",
              m=mid, u=u["id"], a=sig)
+    parts = q("""SELECT p.user_id AS id, p.sid, p.joined_at, p.state, us.name, us.pastel_color, us.title FROM meeting_presence p
+                 JOIN users us ON us.id=p.user_id WHERE p.meeting_id=:m ORDER BY p.joined_at, p.id""", m=mid)
     msgs = q("""SELECT g.id,g.body,g.created_at,g.user_id,us.name FROM meeting_messages g JOIN users us ON us.id=g.user_id
                 WHERE g.meeting_id=:m AND g.id>:a ORDER BY g.id LIMIT 100""", m=mid, a=msg)
     rec = q1("SELECT recording_by FROM meetings WHERE id=:i", i=mid)["recording_by"]
@@ -612,7 +652,7 @@ def poll(mid: int, sig: int = 0, msg: int = 0, u: dict = Depends(m.signed_in)):
     rec_name = next((p["name"] for p in parts if p["id"] == rec), None)
     declined = [r["user_id"] for r in q("SELECT user_id FROM meeting_attendees WHERE meeting_id=:m AND response='declined'", m=mid)] if mt["instant"] else []
     return m.clean_deep({"sid": me["sid"], "declined": declined, "participants": parts, "signals": sigs, "messages": msgs,
-                         "recording_by": rec, "recording_name": rec_name, "cancelled": bool(mt["cancelled"])})
+                         "recording_by": rec, "recording_name": rec_name, "lost": [k[1] for k in list(LOST) if k[0] == mid], "cancelled": bool(mt["cancelled"])})
 
 
 class SigIn(BaseModel):
@@ -625,7 +665,7 @@ class SigIn(BaseModel):
 def signal(mid: int, b: SigIn, u: dict = Depends(m.signed_in)):
     _see(mid, u)
     me = _me_in(mid, u)
-    if b.kind not in ("offer", "answer", "ice") or len(b.payload) > 60000:
+    if b.kind not in ("offer", "answer", "ice", "restart") or len(b.payload) > 60000:
         raise HTTPException(400, "Bad signal")
     if not q1("SELECT id FROM meeting_presence WHERE meeting_id=:m AND user_id=:t", m=mid, t=b.to):
         return {"ok": False}
@@ -662,7 +702,7 @@ def recording_flag(mid: int, b: RecIn, u: dict = Depends(m.signed_in)):
         if cur and cur != u["id"] and q1("SELECT id FROM meeting_presence WHERE meeting_id=:m AND user_id=:u AND last_seen>=:c",
                                          m=mid, u=cur, c=_fresh_cut()):
             who = q1("SELECT name FROM users WHERE id=:i", i=cur)["name"]
-            raise HTTPException(409, f"{who} is already recording this meeting")
+            raise HTTPException(409, f"{who} is already recording")
         x("UPDATE meetings SET recording_by=:u WHERE id=:m", u=u["id"], m=mid)
         db.audit(u["id"], "meeting_record_start", details=f"{mt['title']} ({mid})")
         _event(mt, "rec", f"{u['name']} started recording.", u["id"])
