@@ -1,25 +1,38 @@
 <!doctype html><meta charset="utf-8"><title>SPR Workspace</title>
 <style>
-*{box-sizing:border-box}html,body{margin:0;background:transparent;font-family:"Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+*{box-sizing:border-box}html,body{margin:0;background:transparent;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none;color:#f1eef0}
 #st{display:flex;flex-direction:column;gap:10px;padding:10px 14px 14px}
-.c{background:#292929;color:#fff;border:1px solid #444;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.55);padding:14px;animation:in .22s ease-out}
-@keyframes in{from{transform:translateX(40px);opacity:0}to{transform:none;opacity:1}}
+.c{background:#262628;border:1px solid #454147;border-radius:12px;box-shadow:0 6px 14px rgba(0,0,0,.5);padding:14px 14px 14px 16px;animation:in .26s cubic-bezier(.2,.8,.2,1);transition:border-color .15s,background .15s;position:relative;overflow:hidden}
+.c::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#c9a84c}
+.c.call{background:linear-gradient(160deg,#4d0e38,#2b1524 70%);border-color:#7a2a55}
+.c.msg:hover{border-color:#c9a84c;background:#2c2b2e}
+.c.out{animation:out .16s ease-in forwards}
+@keyframes in{from{transform:translateX(48px);opacity:0}to{transform:none;opacity:1}}
+@keyframes out{to{transform:translateX(48px);opacity:0}}
 .h{display:flex;gap:12px;align-items:center}
-.av{width:44px;height:44px;border-radius:50%;background:#7a2150;display:grid;place-items:center;font-weight:600;font-size:16px;flex:none;position:relative}
-.call .av::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid #4ade80;animation:p 1.4s infinite}
-@keyframes p{0%{transform:scale(.85);opacity:.9}100%{transform:scale(1.25);opacity:0}}
-.t{min-width:0;flex:1}.t b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.t span{display:block;font-size:12.5px;color:#bdbdbd;margin-top:2px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.x{background:none;border:0;color:#aaa;font-size:18px;cursor:pointer;align-self:flex-start;padding:0 2px}.x:hover{color:#fff}
-.b{display:flex;gap:10px;margin-top:12px}.b button{flex:1;border:0;border-radius:6px;padding:9px 0;font:600 13px "Segoe UI";color:#fff;cursor:pointer}
-.acc{background:#13a10e}.acc:hover{background:#0e8a0a}.dec{background:#c4314b}.dec:hover{background:#a82940}.aud{background:#464646}.aud:hover{background:#585858}
-.r{display:flex;gap:8px;margin-top:10px}.r input{flex:1;min-width:0;background:#1f1f1f;border:1px solid #555;border-radius:6px;color:#fff;padding:8px 10px;font:13px "Segoe UI";outline:0}.r input:focus{border-color:#c9a227}
-.r button{border:0;border-radius:6px;background:#c9a227;color:#2a1a10;font:600 13px "Segoe UI";padding:0 14px;cursor:pointer}
-.msg{cursor:pointer}
+.av{width:42px;height:42px;border-radius:50%;background:#f3dfb0;color:#4d0e38;display:grid;place-items:center;font-weight:600;font-size:15px;flex:none;position:relative}
+.call .av{width:48px;height:48px;font-size:17px;margin:4px}
+.call .av::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid #e6c870;animation:p 1.5s ease-out infinite}
+@keyframes p{0%{transform:scale(.88);opacity:.9}100%{transform:scale(1.22);opacity:0}}
+.t{min-width:0;flex:1}.t b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.t span{font-size:12.5px;line-height:1.4;color:#c9c1c6;margin-top:2px;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+button{font:600 13px "Segoe UI",sans-serif;cursor:pointer;transition:background .15s,transform .1s,filter .15s}button:active{transform:scale(.97)}
+:focus-visible{outline:2px solid #e6c870;outline-offset:2px}
+.x{background:none;border:0;border-radius:6px;color:#b5abb1;align-self:flex-start;width:26px;height:26px;margin:-4px -4px 0 0;display:grid;place-items:center}.x:hover{color:#fff;background:rgba(255,255,255,.12)}
+.b{display:flex;gap:8px;margin-top:14px}.b button{flex:1;border:0;border-radius:8px;padding:9px 0;color:#fff;display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+.acc{background:#107c10}.acc:hover{background:#0c650c}.dec{background:#c4314b}.dec:hover{background:#a82940}.aud{background:rgba(255,255,255,.16)}.aud:hover{background:rgba(255,255,255,.26)}
+.r{display:flex;gap:8px;margin-top:12px}.r input{flex:1;min-width:0;background:#1b1b1d;border:1px solid #57525a;border-radius:8px;color:#fff;padding:8px 11px;font:13px "Segoe UI",sans-serif;outline:0;transition:border-color .15s,box-shadow .15s}.r input::placeholder{color:#a39ba1}.r input:focus{border-color:#c9a84c;box-shadow:0 0 0 3px rgba(201,168,76,.25)}
+.r button{border:0;border-radius:8px;background:#c9a84c;color:#33091f;padding:0 15px}.r button:hover{background:#e6c870}.r button:disabled,.r input:disabled{opacity:.6;cursor:default}
+.s{font-size:12.5px;margin-top:8px}.s.ok{color:#86d993}.s.no{color:#ff9aa8}
+.msg .h{cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important}}
 </style><div id="st"></div>
 <script>
 const st=document.getElementById('st'),cards=new Map();let ac=null,ringT=null
+const svg=p=>`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`
+const PH='<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.5 2.8.7a2 2 0 0 1 1.7 2z"/>'
+const IC={video:svg('<rect x="2" y="6" width="13" height="12" rx="2"/><path d="m22 8-7 4 7 4z"/>'),phone:svg(PH),end:svg(`<g transform="rotate(135 12 12)">${PH}</g>`),x:svg('<path d="M18 6 6 18M6 6l12 12"/>')}
 const ini=n=>String(n||'?').split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase()
-function size(){requestAnimationFrame(()=>window.toast.size(st.offsetHeight))}
+function size(){window.toast.size(st.offsetHeight)}   // not in requestAnimationFrame: a hidden window gets no frames and would never be shown
 let toneName='classic'
 const TONES={classic:{f:[440,480],t:'sine',o:[0,.45]},chime:{f:[660,880],t:'triangle',o:[0,.25,.5]},digital:{f:[1000],t:'square',o:[0,.2,.4,.6]},soft:{f:[392,523],t:'sine',o:[0,.6]}}
 function tone(){ // looping ring, shape depends on the chosen ringtone
@@ -30,26 +43,35 @@ function tone(){ // looping ring, shape depends on the chosen ringtone
 function ding(){try{ac=ac||new AudioContext();const t=ac.currentTime,g=ac.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.25,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.5);g.connect(ac.destination)
   for(const [f,d] of [[880,0],[1320,.12]]){const s=ac.createOscillator();s.frequency.value=f;s.type='sine';s.connect(g);s.start(t+d);s.stop(t+d+.4)}}catch{}}
 function syncRing(){const any=[...cards.values()].some(c=>c.kind==='call');if(any&&!ringT){tone();ringT=setInterval(tone,2200)}if(!any&&ringT){clearInterval(ringT);ringT=null}}
-function drop(id){const c=cards.get(id);if(!c)return;clearTimeout(c.timer);c.el.remove();cards.delete(id);syncRing();if(!cards.size)window.toast.empty();else size()}
+function drop(id){const c=cards.get(id);if(!c)return;clearTimeout(c.timer);cards.delete(id);syncRing();c.el.classList.add('out');setTimeout(()=>{c.el.remove();if(!cards.size)window.toast.empty();else size()},170)}
+// Messages leave after 12 s, but not while the pointer is over them or a reply is being typed.
+function arm(id,ms){const c=cards.get(id);if(!c)return;clearTimeout(c.timer);c.timer=setTimeout(()=>drop(id),ms)}
+function sent(id,ok){const c=cards.get(id);if(!c)return;const r=c.el.querySelector('.r'),s=c.el.querySelector('.s');if(!s)return
+  s.className='s '+(ok?'ok':'no');s.textContent=ok?'Reply sent':'Not sent. Check your connection and try again.'
+  if(ok){c.done=true;c.busy=false;r.remove();arm(id,1200)}else{r.querySelectorAll('input,button').forEach(n=>n.disabled=false);r.querySelector('input').focus()}size()}
 function add(i){
   if(cards.has(i.id))return
   if(i.tone)toneName=i.tone
   if(i.kind==='msg'&&!i.quiet)ding()
+  const msgs=[...cards].filter(([,c])=>c.kind==='msg'&&!c.busy);if(i.kind==='msg'&&msgs.length>=4)drop(msgs[0][0])
   const el=document.createElement('div'),call=i.kind==='call';el.className='c '+(call?'call':'msg')
   const esc=s=>String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))
-  el.innerHTML=`<div class="h"><div class="av">${esc(ini(i.who||i.title))}</div><div class="t"><b>${esc(call?i.who+' is calling':i.title)}</b><span>${esc(call?(i.audio?'Audio call - ':'Video call - ')+i.body:i.body)}</span></div><button class="x" title="Dismiss">&times;</button></div>`+
-  (call?`<div class="b"><button class="acc">Accept</button>${i.audio?'':'<button class="aud">Audio only</button>'}<button class="dec">Decline</button></div>`
-        :(i.chat_id?`<div class="r"><input placeholder="Reply"><button>Send</button></div>`:''))
+  el.innerHTML=`<div class="h"><div class="av">${esc(ini(i.who||i.title))}</div><div class="t"><b>${esc(call?i.who+' is calling':i.title)}</b><span>${esc(call?(i.audio?'Audio call':'Video call')+(/^Meeting in /.test(i.body)?i.body.slice(7):''):i.body)}</span></div><button class="x" title="Dismiss" aria-label="Dismiss">${IC.x}</button></div>`+
+  (call?`<div class="b"><button class="acc">${i.audio?IC.phone:IC.video}Accept</button>${i.audio?'':`<button class="aud">${IC.phone}Audio only</button>`}<button class="dec">${IC.end}Decline</button></div>`
+        :(i.chat_id?`<div class="r"><input placeholder="Reply" aria-label="Reply" maxlength="4000"><button>Send</button></div><div class="s" role="status"></div>`:''))
   const act=(a,text)=>{window.toast.act({id:i.id,action:a,path:i.path,chat_id:i.chat_id,text,audio:i.audio});}
   el.querySelector('.x').onclick=e=>{e.stopPropagation();drop(i.id)}
   if(call){el.querySelector('.acc').onclick=()=>{act('accept');drop(i.id)};el.querySelector('.dec').onclick=()=>{act('decline');drop(i.id)}
     const a=el.querySelector('.aud');if(a)a.onclick=()=>{act('accept-audio');drop(i.id)}}
   else{el.querySelector('.h').onclick=()=>{act('open');drop(i.id)}
-    const inp=el.querySelector('input');if(inp){const send=()=>{const v=inp.value.trim();if(!v)return;act('reply',v);el.querySelector('.r').innerHTML='<span style="color:#7fd48a;font-size:13px">Reply sent</span>';setTimeout(()=>drop(i.id),1200)}
+    const inp=el.querySelector('input');if(inp){const row=el.querySelector('.r'),send=()=>{const v=inp.value.trim();if(!v||inp.disabled)return;row.querySelectorAll('input,button').forEach(n=>n.disabled=true);act('reply',v)}
       inp.onkeydown=e=>{if(e.key==='Enter')send()};el.querySelector('.r button').onclick=send
-      inp.onfocus=()=>clearTimeout(cards.get(i.id).timer)}}
+      inp.oninput=()=>{const c=cards.get(i.id);if(c)c.busy=!!inp.value}}
+    el.onmouseenter=()=>{const c=cards.get(i.id);if(c&&!c.done)clearTimeout(c.timer)}
+    const rest=()=>{const c=cards.get(i.id);if(c&&!c.busy&&!c.done&&document.activeElement!==inp)arm(i.id,6000)}
+    el.onmouseleave=rest;if(inp){inp.onfocus=()=>clearTimeout(cards.get(i.id)?.timer);inp.onblur=rest}}
   const timer=setTimeout(()=>drop(i.id),call?45000:12000)
   cards.set(i.id,{el,kind:i.kind,timer});st.appendChild(el);syncRing();size()
 }
-window.toast.onAdd(add);window.toast.onDrop(drop)
+window.toast.onAdd(add);window.toast.onDrop(drop);window.toast.onSent(sent)
 </script>

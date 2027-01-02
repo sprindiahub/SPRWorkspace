@@ -16,14 +16,27 @@ app.on('second-instance', (_e, argv) => { if (!(argv || []).includes('--hidden')
 
 function show() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus() }
 
+// Reopen where the person left the window, unless that monitor is gone.
+function savedBounds() {
+  const b = readCfg().bounds
+  if (!b || !(b.width >= 420) || !(b.height >= 600)) return { width: 1280, height: 820 }
+  const on = screen.getAllDisplays().some(d => { const a = d.workArea; return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 10 && b.y < a.y + a.height - 80 })
+  return on ? { x: b.x, y: b.y, width: b.width, height: b.height } : { width: Math.min(b.width, 1280), height: Math.min(b.height, 820) }
+}
+let boundsT = null
+const keepBounds = () => { clearTimeout(boundsT); boundsT = setTimeout(() => { if (!win || win.isDestroyed() || win.isMinimized()) return; const c = readCfg(); c.bounds = win.getNormalBounds(); c.maximized = win.isMaximized(); writeCfg(c) }, 600) }
+
 function create() {
   win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 420, minHeight: 600, backgroundColor: '#5b1a3a', autoHideMenuBar: true,
+    ...savedBounds(), minWidth: 420, minHeight: 600, backgroundColor: '#1b1b1d', show: false,
     icon: path.join(__dirname, 'tray.png'), title: 'SPR Workspace',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true }
   })
+  win.setMenuBarVisibility(false)   // keeps zoom, reload and edit keys working without Alt opening a menu (Alt+1 to 6 switches section)
+  if (readCfg().maximized && !process.argv.includes('--hidden')) win.maximize()
+  for (const e of ['resize', 'move', 'maximize', 'unmaximize']) win.on(e, keepBounds)
   win.loadURL(serverUrl())
-  win.webContents.setWindowOpenHandler(({ url }) => { require('electron').shell.openExternal(url); return { action: 'deny' } })
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^(https?|mailto|tel):/i.test(url)) require('electron').shell.openExternal(url); return { action: 'deny' } })
   win.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
     if (isMain === false || code === -3) return
     if (!process.env.SPR_URL && !readCfg().url && url.startsWith(DEFAULT_URL)) { win.loadURL(LAN_URL); return }
@@ -41,7 +54,7 @@ function menu() {
     { type: 'separator' },
     { label: 'Start with Windows (keeps call and message alerts on)', type: 'checkbox', checked: login, click: i => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); watchdog(i.checked) } },
     { label: `Check for updates (v${app.getVersion()})`, click: () => { show(); checkUpdate(true) } },
-    { label: 'Server address...', click: () => { show(); win.loadURL(serverUrl()) } },
+    { label: 'Reload', click: () => { show(); win.loadURL(serverUrl()) } },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit() } }
   ])
@@ -101,10 +114,31 @@ app.whenReady().then(() => {
   setTimeout(() => checkUpdate(false), 10000); setInterval(() => checkUpdate(false), 30 * 60 * 1000)
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 16, height: 16 }))
   tray.setToolTip('SPR Workspace'); tray.setContextMenu(menu()); tray.on('click', show)
-  if (process.argv.includes('--hidden')) win.hide()
+  if (!process.argv.includes('--hidden')) show()
   if (process.platform === 'win32') app.setAppUserModelId('com.spr.workspace')
-  firstRun(); startPoller()
+  if (!process.env.SPR_URL) firstRun()
+  startPoller(); setInterval(freshen, FRESH_MS); win.on('hide', freshen)
 })
+
+// ---- New server release: the screens come from the server, so a window left open for days would keep the old ones.
+// Reload it when nobody is using it: not focused, not in a call, nothing half-typed and no dialog open.
+const FRESH_MS = Number(process.env.SPR_FRESH_MS) || 5 * 60 * 1000
+let checking = false
+async function freshen() {
+  if (checking || !win || win.isDestroyed() || (win.isVisible() && win.isFocused())) return
+  checking = true
+  try {
+    const u = new URL(win.webContents.getURL())
+    if (!/^https?:$/.test(u.protocol) || u.pathname.startsWith('/meet/')) return
+    const html = await (await net.fetch(u.origin + '/', { cache: 'no-store' })).text()
+    const now = (html.match(/assets\/index-[\w-]+\.js/) || [])[0]
+    if (!now) return
+    const old = await win.webContents.executeJavaScript(`(() => {
+      const busy = location.pathname.startsWith('/meet/') || document.querySelector('.modal-bg') || [...document.querySelectorAll('textarea,input:not([type=checkbox]):not([type=radio])')].some(i => i.value && i.type !== 'hidden')
+      const s = document.querySelector('script[src*="assets/index-"]'); return busy || !s ? '' : s.src })()`)
+    if (old && !old.endsWith(now) && !(win.isVisible() && win.isFocused())) win.webContents.reloadIgnoringCache()
+  } catch {} finally { checking = false }
+}
 
 // ---- Always-on: start with Windows (on by default), watchdog restart, crash recovery -------------------------------
 function watchdog(on) {
@@ -187,7 +221,7 @@ function ensureToast() {
   if (toastWin && !toastWin.isDestroyed()) return
   toastReady = false
   toastWin = new BrowserWindow({ width: 392, height: 120, show: false, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, resizable: false,
-    hasShadow: false, focusable: true, webPreferences: { preload: path.join(__dirname, 'toast-preload.js'), contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required' } })
+    hasShadow: false, focusable: true, webPreferences: { preload: path.join(__dirname, 'toast-preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' } })
   toastWin.setAlwaysOnTop(true, 'screen-saver')
   toastWin.loadFile(path.join(__dirname, 'toast.html'))
   toastWin.webContents.once('did-finish-load', () => { toastReady = true; toastQueue.splice(0).forEach(i => toastWin.webContents.send('toast:add', i)) })
@@ -211,6 +245,7 @@ ipcMain.on('toast:act', (_e, a) => {
   else if (a.action === 'accept-audio') go(String(a.path).split('?')[0] + '?audio=1')
   else if (a.action === 'decline' && /^c\d+$/.test(String(a.id))) { const id = Number(String(a.id).slice(1)); ringing.delete(id); api(`/meetings/${id}/decline`, { method: 'POST' }) }
   else if (a.action === 'reply' && a.chat_id && a.text) api(`/chats/${Number(a.chat_id)}/messages`, { method: 'POST', body: JSON.stringify({ body: String(a.text).slice(0, 4000) }) })
+    .then(r => { if (toastWin && !toastWin.isDestroyed()) toastWin.webContents.send('toast:sent', a.id, !!r) })
 })
 const seenCalls = new Set()   // popups now come from the main-process poller above
 app.on('before-quit', () => { quitting = true })

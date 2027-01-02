@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 2027-01-02 - Desktop app 3.0.0
+
+- Fixed: after the first popup had closed, later message and call popups made their sound but never appeared on screen. They now appear every time.
+- Popups redesigned to match 3.0: caller card with icons, reply box, keyboard focus, leaving animation, reduced motion.
+- A reply from a popup now says "Reply sent" only once the server has it. If it fails, the text stays so it can be sent again.
+- Message popups stay while the pointer is over them or a reply is being typed. At most four are stacked.
+- The app picks up a new web release by itself when nobody is using the window. It never does so during a call, with a dialog open or with text half typed.
+- The window reopens at the size and place it was left.
+- Alt+1 to Alt+6 no longer open the hidden menu bar.
+- Tray: "Server address" replaced by "Reload", which is what it did. Only web, mail and phone links open outside the app.
+
 ## Web 3.0 - Quick search, pinned and saved messages, polls, send later, and a full bug pass
 New
 - Quick search (Ctrl K) for people, chats, messages and pages, with call buttons; keyboard shortcuts window; Alt+1 to 6 switches section.
