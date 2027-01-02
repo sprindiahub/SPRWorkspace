@@ -22,11 +22,21 @@ import main as m
 from db import audit, insert, q, q1, x
 
 router = APIRouter()
-ST_SQL = "CASE WHEN us.status_until IS NOT NULL AND us.status_until<:now THEN 'available' ELSE COALESCE(us.status,'available') END"
+QUIET = ("dnd", "presenting")          # no rings, popups or sounds
+_IN = "SELECT 1 FROM meeting_presence mp WHERE mp.user_id=us.id AND mp.last_seen>=:fresh"
+# what other people see: sharing a screen, then the status they picked, then being in a call
+ST_SQL = f"CASE WHEN EXISTS ({_IN} AND mp.state LIKE '%s1%') THEN 'presenting' WHEN us.status='dnd' AND (us.status_until IS NULL OR us.status_until>=:now) THEN 'dnd' " \
+         f"WHEN EXISTS ({_IN}) THEN 'incall' WHEN us.status_until IS NOT NULL AND us.status_until<:now THEN 'available' ELSE COALESCE(us.status,'available') END"
 FILES = db.BASE / "data" / "files"
 MAX_FILE = 25 * 1024 * 1024
 REACTIONS = ("like", "heart", "done")
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def st_args() -> dict:
+    """Values every query with ST_SQL needs."""
+    n = datetime.utcnow()
+    return {"now": n, "fresh": n - timedelta(seconds=20)}
 
 
 def _sa(u):
@@ -103,6 +113,21 @@ def _manage_team(team_id: int, u: dict):
         raise HTTPException(403, "Only the Super Admin or a team owner can do this")
 
 
+def _keep_owner(team_id: int, user_id: int, by: dict):
+    """A team must not lose its last owner. The Super Admin may still do it."""
+    rest = q1("SELECT COUNT(*) AS n FROM team_members WHERE team_id=:t AND role='owner' AND removed=0 AND user_id<>:u", t=team_id, u=user_id)["n"]
+    if not _sa(by) and not rest and _team_role(team_id, {"id": user_id}) == "owner":
+        raise HTTPException(400, "A team needs an owner. Make someone else an owner first.")
+
+
+def _manage_chat(c: dict, u: dict):
+    """Channels belong to the team owners; groups to the Super Admin."""
+    if c["kind"] == "channel":
+        _manage_team(c["team_id"], u)
+    elif not _sa(u):
+        raise HTTPException(403, "Only the Super Admin can do this")
+
+
 def _chat_add(chat_id: int, user_id: int):
     cm = q1("SELECT id FROM chat_members WHERE chat_id=:c AND user_id=:u", c=chat_id, u=user_id)
     if cm:
@@ -171,32 +196,37 @@ def team_detail(tid: int, u: dict = Depends(m.signed_in)):
         raise HTTPException(404, "Team not found")
     if not _sa(u) and not _team_role(tid, u):
         raise HTTPException(403, "You are not in this team")
-    t["members"] = q("""SELECT us.id,us.name,us.username,us.email,us.title,us.pastel_color,us.last_seen,tm.role
+    t["members"] = q(f"""SELECT us.id,us.name,us.username,us.email,us.title,us.pastel_color,us.last_seen,{ST_SQL} AS status,tm.role
                         FROM team_members tm JOIN users us ON us.id=tm.user_id
-                        WHERE tm.team_id=:t AND tm.removed=0 ORDER BY tm.role DESC, us.name""", t=tid)
+                        WHERE tm.team_id=:t AND tm.removed=0 ORDER BY tm.role DESC, us.name""", t=tid, **st_args())
     t["can_manage"] = _sa(u) or _team_role(tid, u) == "owner"
     return m.clean_deep(t)
 
 
 @router.post("/api/teams")
-def team_create(b: TeamIn, a: dict = Depends(m.sa_only)):
+def team_create(b: TeamIn, a: dict = Depends(m.signed_in)):
+    """Anyone can create a team, as in Teams. Whoever creates it owns it; the Super Admin stays outside unless added."""
     if not b.name.strip():
         raise HTTPException(400, "Team name is required")
     if q1("SELECT id FROM teams WHERE LOWER(name)=:n", n=b.name.strip().lower()):
         raise HTTPException(400, "A team with that name already exists")
+    owners = list(dict.fromkeys(b.owner_ids if _sa(a) else [a["id"], *b.owner_ids]))
+    if q1(f"SELECT COUNT(*) AS n FROM users WHERE is_active=1 AND id IN ({','.join(str(int(i)) for i in {*owners, *b.member_ids}) or 0})")["n"] != len({*owners, *b.member_ids}):
+        raise HTTPException(400, "Unknown or inactive user")
     tid = insert(db.teams, name=b.name.strip(), description=(b.description or "").strip() or None, department_id=b.department_id or None)
     _new_channel(tid, "General", "Team-wide conversation", a["id"])
-    for i in b.owner_ids:
+    for i in owners:
         _team_add(tid, i, "owner")
     for i in b.member_ids:
-        if i not in b.owner_ids:
+        if i not in owners:
             _team_add(tid, i, "member")
     audit(a["id"], "team_create", details=b.name)
     return {"id": tid}
 
 
 @router.put("/api/teams/{tid}")
-def team_update(tid: int, b: TeamIn, a: dict = Depends(m.sa_only)):
+def team_update(tid: int, b: TeamIn, a: dict = Depends(m.signed_in)):
+    _manage_team(tid, a)
     if not b.name.strip():
         raise HTTPException(400, "Team name is required")
     if q1("SELECT id FROM teams WHERE LOWER(name)=:n AND id<>:i", n=b.name.strip().lower(), i=tid):
@@ -219,7 +249,8 @@ def _delete_chats(ids: List[int]):
 
 
 @router.delete("/api/teams/{tid}")
-def team_delete(tid: int, a: dict = Depends(m.sa_only)):
+def team_delete(tid: int, a: dict = Depends(m.signed_in)):
+    _manage_team(tid, a)
     _delete_chats([c["id"] for c in q("SELECT id FROM chats WHERE team_id=:t", t=tid)])
     x("DELETE FROM team_members WHERE team_id=:t", t=tid)
     x("DELETE FROM teams WHERE id=:t", t=tid)
@@ -237,8 +268,6 @@ def team_add_members(tid: int, b: MembersIn, u: dict = Depends(m.signed_in)):
     _manage_team(tid, u)
     if b.role not in ("owner", "member"):
         raise HTTPException(400, "Role must be owner or member")
-    if b.role == "owner" and not _sa(u):
-        raise HTTPException(403, "Only the Super Admin can make a team owner")
     for i in b.user_ids:
         _team_add(tid, i, b.role)
     audit(u["id"], "team_add_members", details=f"{tid}:{b.user_ids}")
@@ -246,9 +275,12 @@ def team_add_members(tid: int, b: MembersIn, u: dict = Depends(m.signed_in)):
 
 
 @router.put("/api/teams/{tid}/members/{uid}")
-def team_set_role(tid: int, uid: int, b: MembersIn, a: dict = Depends(m.sa_only)):
+def team_set_role(tid: int, uid: int, b: MembersIn, a: dict = Depends(m.signed_in)):
+    _manage_team(tid, a)
     if b.role not in ("owner", "member"):
         raise HTTPException(400, "Role must be owner or member")
+    if b.role == "member":
+        _keep_owner(tid, uid, a)
     x("UPDATE team_members SET role=:r WHERE team_id=:t AND user_id=:u AND removed=0", r=b.role, t=tid, u=uid)
     audit(a["id"], "team_set_role", details=f"{tid}:{uid}:{b.role}")
     return {"ok": True}
@@ -256,12 +288,13 @@ def team_set_role(tid: int, uid: int, b: MembersIn, a: dict = Depends(m.sa_only)
 
 @router.delete("/api/teams/{tid}/members/{uid}")
 def team_remove_member(tid: int, uid: int, u: dict = Depends(m.signed_in)):
-    _manage_team(tid, u)
+    """An owner removes someone, or a person leaves the team."""
+    if uid != u["id"]:
+        _manage_team(tid, u)
     tm = q1("SELECT role FROM team_members WHERE team_id=:t AND user_id=:u AND removed=0", t=tid, u=uid)
     if not tm:
         raise HTTPException(404, "That person is not in the team")
-    if tm["role"] == "owner" and not _sa(u):
-        raise HTTPException(403, "Only the Super Admin can remove a team owner")
+    _keep_owner(tid, uid, u)
     _team_remove(tid, uid)
     audit(u["id"], "team_remove_member", details=f"{tid}:{uid}")
     return {"ok": True}
@@ -273,9 +306,8 @@ class ChannelIn(BaseModel):
 
 
 @router.post("/api/teams/{tid}/channels")
-def channel_create(tid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
-    if not q1("SELECT id FROM teams WHERE id=:i", i=tid):
-        raise HTTPException(404, "Team not found")
+def channel_create(tid: int, b: ChannelIn, a: dict = Depends(m.signed_in)):
+    _manage_team(tid, a)
     if not b.name.strip():
         raise HTTPException(400, "Channel name is required")
     if q1("SELECT id FROM chats WHERE team_id=:t AND LOWER(name)=:n", t=tid, n=b.name.strip().lower()):
@@ -286,10 +318,11 @@ def channel_create(tid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
 
 
 @router.put("/api/chats/{cid}/rename")
-def chat_rename(cid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
+def chat_rename(cid: int, b: ChannelIn, a: dict = Depends(m.signed_in)):
     c = q1("SELECT kind,name,team_id FROM chats WHERE id=:i", i=cid)
     if not c or c["kind"] == "direct":
         raise HTTPException(404, "Chat not found")
+    _manage_chat(c, a)
     if not b.name.strip():
         raise HTTPException(400, "Name is required")
     if c["kind"] == "channel" and q1("SELECT id FROM chats WHERE team_id=:t AND LOWER(name)=:n AND id<>:i", t=c["team_id"], n=b.name.strip().lower(), i=cid):
@@ -301,10 +334,11 @@ def chat_rename(cid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
 
 
 @router.delete("/api/chats/{cid}")
-def chat_delete(cid: int, a: dict = Depends(m.sa_only)):
+def chat_delete(cid: int, a: dict = Depends(m.signed_in)):
     c = q1("SELECT * FROM chats WHERE id=:i", i=cid)
     if not c or c["kind"] == "direct":
         raise HTTPException(404, "Chat not found")
+    _manage_chat(c, a)
     if c["kind"] == "channel" and q1("SELECT COUNT(*) AS n FROM chats WHERE team_id=:t", t=c["team_id"])["n"] <= 1:
         raise HTTPException(400, "A team needs at least one channel")
     _delete_chats([cid])
@@ -418,7 +452,7 @@ def chat_list(u: dict = Depends(m.signed_in)):
                 "last": ({"text": _snippet(last), "at": last["created_at"], "by": last["user_name"], "mine": last["user_id"] == u["id"], "sys": bool(last["kind"])} if last else None)}
         if c["kind"] == "direct":
             o = q1(f"""SELECT us.id,us.name,us.title,us.pastel_color,us.last_seen,{ST_SQL} AS status FROM chat_members x JOIN users us ON us.id=x.user_id
-                      WHERE x.chat_id=:c AND x.user_id<>:u""", c=c["id"], u=u["id"], now=datetime.utcnow())
+                      WHERE x.chat_id=:c AND x.user_id<>:u""", c=c["id"], u=u["id"], **st_args())
             item["other"] = o
             item["name"] = o["name"] if o else "Unknown"
         elif c["kind"] == "group":
@@ -432,21 +466,20 @@ _sweep_at = 0.0
 
 
 def _status_of(uid: int) -> str:
-    r = q1(f"SELECT {ST_SQL} AS st FROM users us WHERE us.id=:i", i=uid, now=datetime.utcnow())
+    r = q1(f"SELECT {ST_SQL} AS st FROM users us WHERE us.id=:i", i=uid, **st_args())
     return (r or {}).get("st") or "available"
 
 
 def _wants(mute: int, status: str, username: str, body: str) -> bool:
     """Teams-style alert rules: Do not disturb silences everything; a chat can be muted or set to mentions only."""
-    if status == "dnd" or mute == 1:
+    if status in QUIET or mute == 1:
         return False
     return mute != 2 or f"@{username}".lower() in (body or "").lower()
 
 
 def alertees(chat_id: int, sender_id: int, body: str) -> list:
-    now = datetime.utcnow()
     rows = q(f"""SELECT cm.user_id,cm.mute,us.username,{ST_SQL} AS st FROM chat_members cm JOIN users us ON us.id=cm.user_id
-                 WHERE cm.chat_id=:c AND cm.removed=0 AND cm.user_id<>:s AND us.is_active=1""", c=chat_id, s=sender_id, now=now)
+                 WHERE cm.chat_id=:c AND cm.removed=0 AND cm.user_id<>:s AND us.is_active=1""", c=chat_id, s=sender_id, **st_args())
     return [r["user_id"] for r in rows if _wants(r["mute"] or 0, r["st"], r["username"], body)]
 
 
@@ -497,7 +530,9 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
                   WHERE (mt.instant=1 OR a.invited_at IS NOT NULL) AND mt.cancelled=0 AND mt.ended_at IS NULL AND a.response='pending' AND mt.organizer_id<>:u AND COALESCE(a.invited_at,mt.start_at)>=:t
                   AND (COALESCE(a.invited_at,mt.start_at)>=:g OR EXISTS (SELECT 1 FROM meeting_presence p WHERE p.meeting_id=mt.id AND p.last_seen>=:f))""",
                   u=u["id"], t=now - timedelta(seconds=45), g=now - timedelta(seconds=15), f=now - timedelta(seconds=15))]
-    if call >= 0 and st != "dnd":   # someone just started a meeting with this person in it: ring
+    if st in QUIET:
+        ringing = []
+    if call >= 0 and st not in QUIET:   # someone just started a meeting with this person in it: ring
         for r in q("""SELECT mt.id,mt.title,us.name AS who FROM meetings mt JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
                       JOIN users us ON us.id=mt.organizer_id
                       WHERE ((mt.id>:a AND mt.start_at>=:t AND mt.start_at<=:n) OR (a.invited_at>=:t AND a.invited_at<=:n AND a.response='pending' AND mt.ended_at IS NULL))
@@ -505,7 +540,7 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
                       ORDER BY mt.id LIMIT 3""", u=u["id"], a=call, t=now - timedelta(seconds=90), n=now + timedelta(seconds=5)):
             au = (r["title"] or "").startswith("Audio call")
             calls.append({"id": r["id"], "title": r["title"], "who": r["who"], "audio": au, "path": f'/meet/{r["id"]}' + ("?audio=1" if au else "")})
-    if msg >= 0 and st != "dnd":
+    if msg >= 0 and st not in QUIET:
         for r in q("""SELECT g.id,g.chat_id,g.body,g.file_name,us.name AS sender,c.kind,c.name AS cname,cm.mute,me.username AS me_user
                       FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u AND cm.removed=0
                       JOIN chats c ON c.id=g.chat_id JOIN users us ON us.id=g.user_id JOIN users me ON me.id=:u
@@ -515,7 +550,7 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
             body = plain(r["body"]) or ("Sent a file: " + (r["file_name"] or "attachment"))
             title = r["sender"] if r["kind"] == "direct" else f'{r["sender"]} in {r["cname"] or "chat"}'
             items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}', "chat_id": r["chat_id"]})
-    if note >= 0 and st != "dnd":
+    if note >= 0 and st not in QUIET:
         for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' AND message NOT LIKE '% added you to a call.%' ORDER BY id LIMIT 5", u=u["id"], a=note):
             mt = q1("SELECT instant FROM meetings WHERE id=:i", i=r["meeting_id"]) if r["meeting_id"] else None
             path = "/calls" if mt and mt["instant"] else f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/notifications')
@@ -567,12 +602,12 @@ def chat_info(cid: int, u: dict = Depends(m.signed_in)):
     if c["kind"] == "direct":
         o = q1(f"""SELECT us.id,us.name,us.title,us.email,us.phone,us.pastel_color,us.last_seen,us.status_msg,{ST_SQL} AS status
                   FROM chat_members x JOIN users us ON us.id=x.user_id
-                  WHERE x.chat_id=:c AND x.user_id<>:u""", c=cid, u=u["id"], now=datetime.utcnow())
+                  WHERE x.chat_id=:c AND x.user_id<>:u""", c=cid, u=u["id"], **st_args())
         info["other"] = o
         info["name"] = o["name"] if o else "Unknown"
     else:
         info["members"] = q(f"""SELECT us.id,us.name,us.title,us.pastel_color,us.username,us.last_seen,{ST_SQL} AS status FROM chat_members x JOIN users us ON us.id=x.user_id
-                               WHERE x.chat_id=:c AND x.removed=0 ORDER BY us.name""", c=cid, now=datetime.utcnow())
+                               WHERE x.chat_id=:c AND x.removed=0 ORDER BY us.name""", c=cid, **st_args())
     return m.clean_deep(info)
 
 

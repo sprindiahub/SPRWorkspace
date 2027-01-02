@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## 2027-01-02 - Version 3.3.0: full-screen sharing, clear recordings, call status, teams for everyone
+
+- Mail: Admin > E-mail has "Same as the Purchase app", which uses the Microsoft 365 connection that app already has on the server and sends from connect@sprindia.com. The details are read from that app's settings each time and are not copied. Nothing is sent until the Super Admin saves this.
+- Mail: a new account needs an e-mail address and gets its sign-in details by mail. People who join with a company address get a welcome mail.
+- Shared screen: it opens large for the audience, also in a two-person call, at a higher picture quality. "Full screen" or a double click fills the display; Esc leaves it.
+- Recording: 1920 x 1080 with the name of the call, the number of people, each person with name, photo, camera and microphone state, and the shared screen.
+- Calls: a caller is told when the other person is in another call, presenting or on Do not disturb. Calls do not ring for someone who is presenting. In a call and Presenting show across the app.
+- Teams: any user can create a team. Owners manage its people and channels, and a team always keeps at least one owner.
+- Fixed: the red "In a call" dot was drawn far too large.
+
 ## 2027-01-02 - Mail is sent from connect@sprindia.com
 
 - Admin > Sign-in email opens with connect@sprindia.com filled in as the sender and as the mailbox name. Nothing is sent until the Super Admin saves the Microsoft 365 app details or the mailbox password there.

@@ -126,6 +126,8 @@ def verify(b: CodeCheck):
     if not u["is_active"]:
         raise HTTPException(403, "This account has been turned off. Ask the Super Admin")
     audit(u["id"], "login_code")
+    if new:
+        threading.Thread(target=mailer.send_welcome, args=(u["name"], email, u["username"]), daemon=True).start()
     return {"token": m.make_token(u), "user": m.public_user(u), "new": new}
 
 
@@ -145,9 +147,11 @@ class MailIn(BaseModel):
 @router.get("/api/admin/mail")
 def mail_get(a: dict = Depends(m.sa_only)):
     c = mailer.settings()
-    return {"on": bool(c), "mode": c.get("mode", "graph"), "sender": c.get("from", SENDER), "tenant": c.get("tenant", ""), "client_id": c.get("client_id", ""),
+    own = not c.get("shared")
+    return {"on": bool(c), "mode": c.get("mode", "graph"), "sender": c.get("from", SENDER), "shared": not own, "shared_ready": bool(mailer.shared()),
+            "tenant": c.get("tenant", "") if own else "", "client_id": c.get("client_id", "") if own else "",
             "host": c.get("host", "smtp.office365.com"), "port": c.get("port", 587), "security": c.get("security", "starttls"),
-            "user": c.get("user", SENDER), "has_secret": bool(c.get("secret")), "domains": DOMAINS}
+            "user": c.get("user", SENDER), "has_secret": own and bool(c.get("secret")), "domains": DOMAINS}
 
 
 @router.put("/api/admin/mail")
@@ -155,6 +159,13 @@ def mail_put(b: MailIn, a: dict = Depends(m.sa_only)):
     sender, old = b.sender.strip(), mailer.settings()
     if not re.fullmatch(r"[A-Za-z0-9._'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", sender):
         raise HTTPException(400, "The sender must be a full e-mail address")
+    if b.mode == "shared":
+        if not mailer.shared():
+            raise HTTPException(400, "The Purchase app's Microsoft 365 details were not found on this server")
+        mailer.save({"mode": "graph", "shared": True, "from": sender})
+        audit(a["id"], "mail_settings", details="shared with Purchase")
+        return {"ok": True}
+    old = {} if old.get("shared") else old
     if b.mode == "graph":
         c = {"mode": "graph", "tenant": b.tenant.strip(), "client_id": b.client_id.strip()}
         if not all(re.fullmatch(r"[A-Za-z0-9.-]+", v) for v in (c["tenant"], c["client_id"])):

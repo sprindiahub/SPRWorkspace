@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, auth, CallStatus, ChatInfo, ChatItem, chatPath, fmtDay, fmtSize, fmtTime, isSA, MAX_FILE, Msg, Person, plain, qs, shortAgo, User } from '../api'
 import { Icon } from '../icons'
-import { Ava, Err, isOnline, Modal, toast } from '../ui'
+import { Ava, Err, isOnline, STATUS_TEXT, Modal, toast } from '../ui'
 import { ForwardDialog, Later, LaterBar, LaterDialog, PinBar, PollCard, PollDialog, SavedDialog, TypingLine } from './ChatExtras'
 
 export const chatsChanged = () => window.dispatchEvent(new Event('chats-changed'))
@@ -236,11 +236,11 @@ export function ChatView({ id, me, onBack, onDirect }: { id: number; me: User; o
   if (err && !info) return <div className="empty-pane"><Icon n="lock" size={34} />{err}</div>
   if (!info) return <div className="empty-pane">Loading…</div>
   const o = info.other as any
-  const ST: Record<string, string> = { available: 'Available', busy: 'Busy', dnd: 'Do not disturb', away: 'Away' }
-  const here = o && isOnline(o.last_seen), presence = !o ? '' : here ? ST[o.status] || 'Available' : o.last_seen ? 'Last seen ' + shortAgo(o.last_seen) : 'Offline'
+  const engaged = o && ['incall', 'presenting', 'dnd'].includes(o.status)
+  const here = o && (isOnline(o.last_seen) || o.status === 'incall' || o.status === 'presenting'), presence = !o ? '' : here ? STATUS_TEXT[o.status] || 'Available' : o.last_seen ? 'Last seen ' + shortAgo(o.last_seen) : 'Offline'
   const mineLast = [...msgs].reverse().find(x => x.user_id === me.id && !x.kind && !x.deleted)
   const readers = mineLast ? seen.filter(s => s.user_id !== me.id && s.last_read_id >= mineLast.id) : []
-  const sub = info.kind === 'direct' ? o?.status_msg || presence : info.kind === 'channel' ? `${info.team_name}${info.description ? ', ' + info.description : ''}` : `${info.members?.length ?? 0} members`
+  const sub = info.kind === 'direct' ? here && engaged ? presence + (o.status_msg ? ', ' + o.status_msg : '') : o?.status_msg || presence : info.kind === 'channel' ? `${info.team_name}${info.description ? ', ' + info.description : ''}` : `${info.members?.length ?? 0} members`
   let lastDay = ''
 
   return <div className="cview">

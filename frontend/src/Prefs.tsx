@@ -10,7 +10,7 @@ export const STATUSES: { k: string; label: string; color: string; hint: string }
   { k: 'dnd', label: 'Do not disturb', color: '#a4262c', hint: 'No rings, no popups, no sounds' },
   { k: 'away', label: 'Away', color: '#e8a400', hint: 'Shown as away; alerts still arrive' },
 ]
-export const statusColor = (k?: string) => STATUSES.find(s => s.k === k)?.color || '#2e9e5b'
+export const statusColor = (k?: string) => STATUSES.find(s => s.k === k)?.color || (k === 'incall' || k === 'presenting') && '#d13438' || '#2e9e5b'
 const DUR: [string, number | null][] = [['Until I change it', null], ['1 hour', 60], ['Until tomorrow', 60 * 14], ['This week', 60 * 24 * 5]]
 
 export const pushPrefs = () => (window as any).sprDesktop?.prefs?.({ ringtone: getRingtone(), msgSound: msgSoundOn() })

@@ -194,7 +194,6 @@ class UserIn(BaseModel):
     department_id: Optional[int] = None
     pastel_color: Optional[str] = None
     is_active: bool = True
-    send_welcome: bool = False
 
 
 @app.get("/api/users")
@@ -232,6 +231,8 @@ def create_user(b: UserIn, a: dict = Depends(sa_only)):
     _valid_user(b)
     if not b.password:
         raise HTTPException(400, "Password is required")
+    if not (b.email or "").strip():
+        raise HTTPException(400, "E-mail is required: the sign-in details are mailed to the person")
     _check_new_pw(b.password)
     if q1("SELECT id FROM users WHERE LOWER(username)=:u", u=b.username.strip().lower()):
         raise HTTPException(400, "That username is already taken")
@@ -243,8 +244,7 @@ def create_user(b: UserIn, a: dict = Depends(sa_only)):
                  department_id=b.department_id or None, pastel_color=b.pastel_color or PASTELS[n % len(PASTELS)],
                  is_active=1 if b.is_active else 0, token_ver=1)
     audit(a["id"], "user_create", details=b.username)
-    mail = mailer.send_welcome(b.name.strip(), (b.email or "").strip(), b.username.strip(), b.password) if b.send_welcome else "skipped"
-    return {"id": uid, "mail": mail}
+    return {"id": uid, **mailer.send_welcome(b.name.strip(), b.email.strip(), b.username.strip(), b.password)}
 
 
 @app.put("/api/users/{uid}")
@@ -274,11 +274,12 @@ class ResetPw(BaseModel):
 @app.put("/api/users/{uid}/reset-password")
 def reset_password(uid: int, b: ResetPw, a: dict = Depends(sa_only)):
     _check_new_pw(b.password)
-    if not q1("SELECT id FROM users WHERE id=:i", i=uid):
+    u = q1("SELECT * FROM users WHERE id=:i", i=uid)
+    if not u:
         raise HTTPException(404, "User not found")
     x("UPDATE users SET pw_hash=:h, token_ver=token_ver+1 WHERE id=:i", h=hash_pw(b.password), i=uid)
     audit(a["id"], "password_reset", details=str(uid))
-    return {"ok": True}
+    return {"ok": True, **mailer.send_welcome(u["name"], u["email"] or "", u["username"], b.password, reset=True)}
 
 
 @app.delete("/api/users/{uid}")

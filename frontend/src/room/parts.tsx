@@ -31,21 +31,22 @@ export function RemoteAudio({ stream, out }: { stream: MediaStream | null; out: 
 }
 
 export type TileData = {
-  key: string; name: string; label: string; color: string; stream: MediaStream | null; local?: boolean
+  key: string; id?: number; name: string; label: string; color: string; stream: MediaStream | null; local?: boolean
   on: boolean            // this person is sending a picture (camera or screen)
   screen: boolean; muted: boolean; note?: string; wait?: string
 }
 
-export function Tile({ t, size, cls, onPin, pinned, out }: { t: TileData; size: number; cls: string; onPin?: () => void; pinned?: boolean; out: string }) {
+export function Tile({ t, size, cls, onPin, pinned, out, onFull, full }: { t: TileData; size: number; cls: string; onPin?: () => void; pinned?: boolean; out: string; onFull?: () => void; full?: boolean }) {
   const [ready, setReady] = useState(false)
   useEffect(() => setReady(false), [t.stream, t.on])
   const show = t.on && ready, note = t.wait || (t.on ? (ready ? '' : t.local ? 'Starting camera…' : 'Connecting video…') : t.note)
-  return <div className={'tile ' + cls + (show ? ' has-video' : '')} data-key={t.key} data-name={t.label}>
+  return <div className={'tile ' + cls + (show ? ' has-video' : '')} data-key={t.key} data-name={t.label} onDoubleClick={onFull}>
     {t.on && t.stream && <Video stream={t.stream} mirror={t.local && !t.screen} fit={t.screen} onReady={() => setReady(true)} />}
-    {!show && <div className="noprev"><span className="ring-ava"><Ava p={{ name: t.name, pastel_color: t.color }} size={size} /></span>{note && <p>{note}</p>}</div>}
+    {!show && <div className="noprev"><span className="ring-ava"><Ava p={{ id: t.id, name: t.name, pastel_color: t.color }} size={size} /></span>{note && <p>{note}</p>}</div>}
     {show && t.wait && <span className="tstate">{t.wait}</span>}
     {!t.local && t.stream && <RemoteAudio stream={t.stream} out={out} />}
     <span className="tname">{t.muted && <Icon n="micoff" size={13} />}{t.label}{t.screen && ', sharing'}</span>
+    {onFull && show && <button className="tfull" onClick={onFull} onDoubleClick={e => e.stopPropagation()} title={full ? 'Exit full screen (Esc)' : 'Show the shared screen on your whole display'}><Icon n={full ? 'x' : 'expand'} size={17} />{full ? 'Exit full screen' : 'Full screen'}</button>}
     {onPin && <button className="tpin" onClick={onPin} aria-label={pinned ? `Stop showing ${t.label} larger` : `Show ${t.label} larger`} title={pinned ? 'Back to everyone' : 'Show larger'}><Icon n={pinned ? 'grid' : 'expand'} size={16} /></button>}
   </div>
 }

@@ -23,16 +23,19 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     <div className={'modal' + (wide ? ' wide' : '')} ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}><div className="row modal-top"><h2>{title}</h2><button className="icon-btn" aria-label="Close" onClick={onClose}><Icon n="x" size={18} /></button></div>{children}</div></div>
 }
 
+export const STATUS_TEXT: Record<string, string> = { available: 'Available', busy: 'Busy', dnd: 'Do not disturb', away: 'Away', incall: 'In a call', presenting: 'Presenting' }
+export const photoOf = (id: number) => photoMap[String(id)] ? '/api/photo/' + photoMap[String(id)] : ''
 export const isOnline = (s?: string | null) => !!s && Date.now() - new Date(s).getTime() < 90000
 let photoMap: Record<string, string> = {}
 export const setPhotos = (m: Record<string, string>) => { photoMap = m; window.dispatchEvent(new Event('photos')) }
 export const Ava = ({ p, size = 36, online, status }: { p: { id?: number; name: string; pastel_color: string; last_seen?: string | null; photo?: string | null }; size?: number; online?: boolean; status?: string }) => {
   const [, tick] = useState(0)
   useEffect(() => { const f = () => tick(n => n + 1); window.addEventListener('photos', f); return () => window.removeEventListener('photos', f) }, [])
+  if (status === 'incall' || status === 'presenting') online = online === undefined ? undefined : true
   const ph = p.photo || (p.id != null ? photoMap[String(p.id)] : undefined)
   return <span className="ava" style={{ width: size, height: size, background: p.pastel_color, fontSize: Math.max(11, size * 0.36) }} title={p.name}>
     {ph ? <img src={'/api/photo/' + ph} alt={p.name} /> : initials(p.name)}
-    {online !== undefined && <i className={'dot' + (online ? ' on ' + (status || 'available') : '')} title={online ? ({ busy: 'Busy', dnd: 'Do not disturb', away: 'Away' } as Record<string, string>)[status || ''] || 'Available' : 'Offline'} />}</span>
+    {online !== undefined && <i className={'dot' + (online ? ' on ' + (status === 'incall' || status === 'presenting' ? 'busy' : status || 'available') : '')} title={online ? STATUS_TEXT[status || ''] || 'Available' : 'Offline'} />}</span>
 }
 
 type Toast = { id: number; text: string; out?: boolean }

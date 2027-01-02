@@ -2,6 +2,7 @@
 
     ADMIN_PASSWORD=... python tests/api_test.py http://127.0.0.1:8050
 """
+from pathlib import Path
 import io
 import json
 import os
@@ -98,11 +99,12 @@ for un, nm, ti, d in (("priya.r", "Priya Raman", "Accounts Manager", "Accounts")
 us = want("list users", 200, "GET", "/api/users", sa)
 us = us.get("users", us.get("_"))
 uid = {x["username"]: x["id"] for x in us}
-want("duplicate username refused", 400, "POST", "/api/users", sa, {"name": "X", "username": "priya.r", "password": USER_PW})
-want("short password refused", 400, "POST", "/api/users", sa, {"name": "X", "username": "short.pw", "password": "abc"})
+want("duplicate username refused", 400, "POST", "/api/users", sa, {"name": "X", "username": "priya.r", "password": USER_PW, "email": "x.y@example.test"})
+want("e-mail is needed for a new person", 400, "POST", "/api/users", sa, {"name": "X", "username": "no.mail", "password": USER_PW})
+want("short password refused", 400, "POST", "/api/users", sa, {"name": "X", "username": "short.pw", "password": "abc", "email": "s.p@example.test"})
 P, A, M, D, G = (login(n) for n in ("priya.r", "arun.k", "meera.s", "dev.p", "gone.g"))
 t("login ignores username case", call("POST", "/api/auth/login", body={"username": "Priya.R", "password": USER_PW})[0] == 200)
-want("user cannot create user", 403, "POST", "/api/users", P, {"name": "X", "username": "xx.yy", "password": USER_PW})
+want("user cannot create user", 403, "POST", "/api/users", P, {"name": "X", "username": "xx.yy", "password": USER_PW, "email": "x.y@example.test"})
 want("user cannot create department", 403, "POST", "/api/departments", P, {"name": "Nope"})
 want("edit user", 200, "PUT", f"/api/users/{uid['gone.g']}", sa, {"name": "Gita Gopal", "username": "gone.g", "title": "Assistant", "department_id": did["Accounts"], "email": "g@example.test"})
 want("reset password", 200, "PUT", f"/api/users/{uid['gone.g']}/reset-password", sa, {"password": USER_PW + "x"})
@@ -122,7 +124,29 @@ want("photo not an image refused", 400, "POST", "/api/auth/photo", P, files={"fi
 want("photo remove", 200, "DELETE", "/api/auth/photo", P)
 
 # ------------------------------------------------------------ teams and channels
-want("user cannot create team", 403, "POST", "/api/teams", P, {"name": "Nope"})
+r = want("a user creates a team", 200, "POST", "/api/teams", P, {"name": "Priya's team", "member_ids": [uid["meera.s"], uid["gone.g"]]})
+own = r["id"]
+o = want("their team", 200, "GET", f"/api/teams/{own}", P)
+t("the person who creates it owns it", o["can_manage"] and [x["id"] for x in o["members"] if x["role"] == "owner"] == [uid["priya.r"]], o)
+t("a member cannot manage it", not want("as a member", 200, "GET", f"/api/teams/{own}", M)["can_manage"])
+want("unknown person refused", 400, "POST", "/api/teams", P, {"name": "Ghost team", "member_ids": [99999]})
+want("same team name refused", 400, "POST", "/api/teams", A, {"name": "priya's TEAM"})
+for nm_, me_, pa_, bo_ in (("rename", "PUT", "", {"name": "Taken"}), ("delete", "DELETE", "", None), ("add people", "POST", "/members", {"user_ids": [uid["dev.p"]]}),
+                           ("make owner", "PUT", f"/members/{uid['meera.s']}", {"role": "owner"}), ("remove people", "DELETE", f"/members/{uid['gone.g']}", None), ("add a channel", "POST", "/channels", {"name": "Mine"})):
+    want(f"member cannot {nm_}", 403, me_, f"/api/teams/{own}{pa_}", M, bo_)
+want("owner renames", 200, "PUT", f"/api/teams/{own}", P, {"name": "Month end"})
+want("owner adds a person", 200, "POST", f"/api/teams/{own}/members", P, {"user_ids": [uid["dev.p"]]})
+ch_ = want("owner adds a channel", 200, "POST", f"/api/teams/{own}/channels", P, {"name": "Closing"})["id"]
+want("member cannot rename a channel", 403, "PUT", f"/api/chats/{ch_}/rename", M, {"name": "Mine"})
+want("owner renames a channel", 200, "PUT", f"/api/chats/{ch_}/rename", P, {"name": "Year end"})
+want("owner deletes a channel", 200, "DELETE", f"/api/chats/{ch_}", P)
+want("last owner cannot leave", 400, "DELETE", f"/api/teams/{own}/members/{uid['priya.r']}", P)
+want("last owner cannot step down", 400, "PUT", f"/api/teams/{own}/members/{uid['priya.r']}", P, {"role": "member"})
+want("owner shares ownership", 200, "PUT", f"/api/teams/{own}/members/{uid['meera.s']}", P, {"role": "owner"})
+want("then can leave", 200, "DELETE", f"/api/teams/{own}/members/{uid['priya.r']}", P)
+want("and no longer sees the team", 403, "GET", f"/api/teams/{own}", P)
+want("member leaves", 200, "DELETE", f"/api/teams/{own}/members/{uid['dev.p']}", D)
+want("other owner deletes the team", 200, "DELETE", f"/api/teams/{own}", M)
 r = want("create team", 200, "POST", "/api/teams", sa, {"name": "Plant Operations", "description": "Daily running of the plant", "department_id": did["Production"]})
 tid = (r.get("team") or r).get("id")
 want("add members", 200, "POST", f"/api/teams/{tid}/members", sa, {"user_ids": [uid["arun.k"], uid["meera.s"], uid["gone.g"]]})
@@ -131,7 +155,7 @@ r = want("create channel", 200, "POST", f"/api/teams/{tid}/channels", sa, {"name
 chan = (r.get("channel") or r.get("chat") or r).get("id")
 c, o = call("POST", f"/api/teams/{tid}/channels", sa, {"name": "Shift handover"})
 t("duplicate channel refused", c == 400, f"{c} {o}")
-want("user cannot create channel", 403, "POST", f"/api/teams/{tid}/channels", A, {"name": "Mine"})
+want("user cannot create channel", 403, "POST", f"/api/teams/{tid}/channels", M, {"name": "Mine"})
 r = want("team detail", 200, "GET", f"/api/teams/{tid}", A)
 want("outsider cannot see team", 403, "GET", f"/api/teams/{tid}", P)
 want("team list", 200, "GET", "/api/teams", A)
@@ -364,6 +388,41 @@ t("declined call is labelled", me.get("direction") == "declined", me)
 ms = want("calendar", 200, "GET", f"/api/meetings?from={iso(now - timedelta(days=1))}&to={iso(now + timedelta(days=7))}", P)["meetings"]
 t("calls stay out of the calendar", not any(x["id"] == cl for x in ms))
 
+# ------------------------------------------------------------ in a call, presenting, do not disturb
+def seen_as(tok, who):
+    return next(x["status"] for x in want("people", 200, "GET", "/api/people", tok)["people"] if x["id"] == uid[who])
+
+
+t("free before the call", seen_as(D, "arun.k") == "available", seen_as(D, "arun.k"))
+c1 = want("call arun", 200, "POST", "/api/meetings/instant", P, {"chat_id": dm})["meeting"]["id"]
+for z in (P, A):
+    want("join", 200, "POST", f"/api/meetings/{c1}/join", z)
+t("shown as in a call", seen_as(D, "arun.k") == "incall", seen_as(D, "arun.k"))
+t("chat list says in a call", next(x for x in want("chats", 200, "GET", "/api/chats", P)["chats"] if x["id"] == dm)["other"]["status"] == "incall")
+t("chat says in a call", "incall" in json.dumps(want("chat", 200, "GET", f"/api/chats/{dm}", P)))
+t("group says who is in a call", "incall" in json.dumps(want("group", 200, "GET", f"/api/chats/{grp}", P)))
+dd = want("dev to arun chat", 200, "POST", "/api/direct", D, {"user_id": uid["arun.k"]})["id"]
+c2 = want("call someone who is in a call", 200, "POST", "/api/meetings/instant", D, {"chat_id": dd})["meeting"]["id"]
+want("second caller joins", 200, "POST", f"/api/meetings/{c2}/join", D)
+line = lambda: want("poll", 200, "GET", f"/api/meetings/{c2}/poll", D)["lines"].get(str(uid["arun.k"]))
+t("caller is told about the other call", line() == "incall", line())
+rings = lambda: json.dumps(want("feed", 200, "GET", "/api/notify/feed", A).get("ringing", []))
+t("call waiting still shows", str(c2) in rings(), rings())
+want("arun shares the screen", 200, "GET", f"/api/meetings/{c1}/poll?st=m1,c0,s1", A)
+t("shown as presenting", seen_as(D, "arun.k") == "presenting", seen_as(D, "arun.k"))
+t("caller is told about the presenting", line() == "presenting", line())
+t("no call rings while presenting", str(c2) not in rings(), rings())
+want("sharing ends", 200, "GET", f"/api/meetings/{c1}/poll?st=m1,c0,s0", A)
+t("back to in a call", seen_as(D, "arun.k") == "incall")
+want("do not disturb", 200, "PUT", "/api/me/status", A, {"status": "dnd"})
+t("caller is told about do not disturb", line() == "dnd", line())
+t("no call rings on do not disturb", str(c2) not in rings(), rings())
+want("available again", 200, "PUT", "/api/me/status", A, {"status": "available"})
+want("second caller leaves", 200, "POST", f"/api/meetings/{c2}/leave", D)
+for z in (A, P):
+    want("leave", 200, "POST", f"/api/meetings/{c1}/leave", z)
+t("free after the call", seen_as(D, "arun.k") == "available", seen_as(D, "arun.k"))
+
 # ------------------------------------------------------------ pins, saved, forward, polls, typing, later
 m1 = say(P, dm, "pin and save me")
 m1 = m1["id"] if isinstance(m1, dict) else m1
@@ -507,6 +566,42 @@ want("keep the secret when only the sender changes", 200, "PUT", "/api/admin/mai
 want("saved secret is not reused for another server", 400, "PUT", "/api/admin/mail", sa, {"mode": "smtp", "sender": "a@sprindia.com", "host": "evil.example", "user": "a"})
 want("test mail", 200, "POST", "/api/admin/mail/test", sa, {"email": "it.desk@sprindia.com"})
 t("test mail arrives from the sender", MAILS[-1]["from"] in ("codes@sprindia.com", "codes%40sprindia.com"), MAILS[-1])
+# a new person always gets their sign-in details
+def mail_to(addr, word, tries=20):
+    """Newest mail to this address whose subject has the word; some go out just after the answer."""
+    for _ in range(tries):
+        for m_ in reversed(MAILS):
+            if "subject" in m_ and re.search(word, m_["subject"]) and [r_["emailAddress"]["address"].lower() for r_ in m_["toRecipients"]] == [addr]:
+                return m_
+        time.sleep(.1)
+
+
+def add_person(un):
+    return want("create user with mail on", 200, "POST", "/api/users", sa, {"name": un.title(), "username": un, "password": USER_PW, "email": un + "@sprindia.com"})
+
+
+t("says the mail went out", (r := add_person("wel.one"))["mail"] == "sent", r)
+m_ = mail_to("wel.one@sprindia.com", "Welcome")
+t("welcome mail has the sign-in details", m_ and "wel.one" in json.dumps(m_["body"]) and USER_PW in json.dumps(m_["body"]), m_)
+r = want("reset mails the new password", 200, "PUT", f"/api/users/{r['id']}/reset-password", sa, {"password": USER_PW + "z"})
+m_ = mail_to("wel.one@sprindia.com", "new .*password")
+t("reset mail arrives", r["mail"] == "sent" and m_ and USER_PW + "z" in json.dumps(m_["body"]), r)
+MS["mail"] = 403
+r = add_person("wel.two")
+t("a mail that fails is reported, the account stays", r["id"] and r["mail"] == "failed" and r["mail_error"], r)
+MS["mail"] = 202
+# the Purchase app's connection
+SHARED = Path(os.environ["MAIL_SHARED_ENV"])
+want("shared connection needs the Purchase app", 400, "PUT", "/api/admin/mail", sa, {"mode": "shared", "sender": "connect@sprindia.com"})
+SHARED.write_text("MS_GRAPH_TENANT_ID=ten-2\nMS_GRAPH_CLIENT_ID='cli-2'\nMS_GRAPH_CLIENT_SECRET=purchase-key\n", "utf-8")
+t("offered once it is there", want("mail page", 200, "GET", "/api/admin/mail", sa)["shared_ready"])
+want("use the shared connection", 200, "PUT", "/api/admin/mail", sa, {"mode": "shared", "sender": "connect@sprindia.com"})
+o = want("read it back", 200, "GET", "/api/admin/mail", sa)
+t("no details come back", o["shared"] and not any(w in json.dumps(o) for w in ("purchase-key", "ten-2", "cli-2")), o)
+r = add_person("wel.three")
+m_ = mail_to("wel.three@sprindia.com", "Welcome")
+t("welcome mail comes from connect", r["mail"] == "sent" and m_ and m_["from"].replace("%40", "@") == "connect@sprindia.com", m_)
+want("back to own connection", 200, "PUT", "/api/admin/mail", sa, GRAPH)
 for bad_mail in ("x@gmail.com", "x@sprindia.com.evil.com", "x@evilsprindia.com", "x@mail.sprindia.com", "x@sprindia.co", "x@gmail.com@sprindia.com", "sprindia.com", "@sprindia.com",
                  "a b@sprindia.com", "x@sprindia.com\nBcc: y@gmail.com", "x,y@gmail.com;z@sprindia.com", "x+1@sprindia.com", "<x>@sprindia.com", "x@sprindi\u0430.com", ""):
     n0 = len(MAILS)
@@ -516,7 +611,7 @@ for bad_mail in ("x@gmail.com", "x@sprindia.com.evil.com", "x@evilsprindia.com",
 
 def code_for(mail):
     want("ask for a code", 200, "POST", "/api/auth/code", body={"email": mail})
-    m_ = MAILS[-1]
+    m_ = mail_to(mail.strip().lower(), r"\d{6}")
     t("code goes only to that address", [r["emailAddress"]["address"] for r in m_["toRecipients"]] == [mail.strip().lower()], m_["toRecipients"])
     return re.search(r"\b(\d{6})\b", m_["subject"]).group(1)
 
@@ -533,6 +628,7 @@ t("code of another person refused", check("other.person@sprindia.com", k)[0] == 
 c, o = check("new.person@sprindia.com", k)
 t("first sign-in creates the account", c == 200 and o.get("new") and o["user"]["role"] == "user" and o["user"]["name"] == "New Person" and o["user"]["username"] == "new.person", o)
 NEW = o.get("token")
+t("first sign-in sends a welcome mail", mail_to("new.person@sprindia.com", "Welcome"))
 want("new account works", 200, "GET", "/api/chats", NEW)
 want("new account is not an admin", 403, "GET", "/api/admin/mail", NEW)
 t("code works once", check("new.person@sprindia.com", k)[0] == 400)
@@ -568,7 +664,7 @@ MS["mail"] = 202
 code_for("fail.one@sprindia.com")
 want("office relay saved", 200, "PUT", "/api/admin/mail", sa, {"mode": "smtp", "sender": "codes@sprindia.com", "host": "127.0.0.1", "port": smtp.server_address[1], "security": ""})
 want("code through the relay", 200, "POST", "/api/auth/code", body={"email": "relay.one@sprrg.com"})
-k = re.search(r"Subject: (\d{6}) ", MAILS[-1]["raw"]).group(1)
+k = next(f_.group(1) for m_ in reversed(MAILS) if "raw" in m_ and (f_ := re.search(r"Subject: (\d{6}) ", m_["raw"])))
 t("relay code signs in", check("relay.one@sprrg.com", k)[0] == 200)
 want("relay refusal is reported", 502, "POST", "/api/auth/code", body={"email": "refused@sprrg.com"})
 want("turn mail off", 200, "DELETE", "/api/admin/mail", sa)

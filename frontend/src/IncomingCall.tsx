@@ -46,7 +46,7 @@ export default function IncomingCall() {
   const go = (audio: boolean) => { const id = c.path.split('?')[0]; setCalls(p => p.slice(1)); nav(id + '?join=1' + (audio || c.audio ? '&audio=1' : '')) }
   return <div className="incall" role="alertdialog" aria-label="Incoming call">
     <div className="incall-ava"><Ava p={{ name: c.who, pastel_color: '#b9e6d3' }} size={56} /></div>
-    <div className="incall-txt"><b>{c.who}</b><small>{c.audio ? 'Incoming audio call' : 'Incoming video call'}</small></div>
+    <div className="incall-txt"><b>{c.who}</b><small>{document.querySelector('.room') ? 'Is calling. Accepting ends your current call' : c.audio ? 'Incoming audio call' : 'Incoming video call'}</small></div>
     <div className="incall-btns">
       <button className="ic-btn dec" onClick={drop} aria-label="Decline"><Icon n="phone" size={22} /></button>
       {!c.audio && <button className="ic-btn aud" onClick={() => go(true)} aria-label="Accept with audio only"><Icon n="mic" size={20} /></button>}

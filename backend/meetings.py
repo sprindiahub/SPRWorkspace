@@ -209,9 +209,10 @@ def _mail_invites(mt: dict, org: dict, people: List[dict], verb: str):
 @router.get("/api/people")
 def people(q_: str = Query("", alias="q"), limit: int = 25, u: dict = Depends(m.signed_in)):
     t = q_.strip().lower()
-    rows = q("""SELECT us.id,us.username,us.name,us.email,us.title,us.role,us.pastel_color,us.last_seen,us.status,us.status_until,
+    import chat
+    rows = q(f"""SELECT us.id,us.username,us.name,us.email,us.title,us.role,us.pastel_color,us.last_seen,{chat.ST_SQL} AS status,
                        us.department_id,d.name AS department
-                FROM users us LEFT JOIN departments d ON d.id=us.department_id WHERE us.is_active=1 ORDER BY us.name""")
+                FROM users us LEFT JOIN departments d ON d.id=us.department_id WHERE us.is_active=1 ORDER BY us.name""", **chat.st_args())
     now = datetime.utcnow()
     out = []
     for r in rows:
@@ -219,8 +220,6 @@ def people(q_: str = Query("", alias="q"), limit: int = 25, u: dict = Depends(m.
         if t and not all(w in hay for w in t.split()):
             continue
         ls = _d(r["last_seen"])
-        until = _d(r.pop("status_until"))
-        r["status"] = "available" if until and until < now else (r["status"] or "available")
         r["online"] = bool(ls and (now - ls).total_seconds() < 120)
         out.append(r)
     out.sort(key=lambda r: (not r["online"], r["name"].lower()) if not t else (not r["name"].lower().startswith(t), r["name"].lower()))
@@ -288,6 +287,19 @@ def _dur(sec: int) -> str:
     h, r = divmod(sec, 3600)
     mi, se = divmod(r, 60)
     return f"{h}h {mi}m {se}s" if h else (f"{mi}m {se}s" if mi else f"{se}s")
+
+
+def _lines(mid: int) -> dict:
+    """Why someone being called may not pick up: {user id: incall | presenting | dnd}."""
+    import chat
+    a = chat.st_args()
+    out = {}
+    for r in q("SELECT user_id FROM meeting_attendees WHERE meeting_id=:m AND response='pending'", m=mid):
+        live = q("SELECT state FROM meeting_presence WHERE user_id=:u AND meeting_id<>:m AND last_seen>=:f", u=r["user_id"], m=mid, f=a["fresh"])
+        st = "presenting" if any("s1" in (p["state"] or "") for p in live) else "dnd" if chat._status_of(r["user_id"]) == "dnd" else "incall" if live else ""
+        if st:
+            out[str(r["user_id"])] = st
+    return out
 
 
 def _end_call(mid: int):
@@ -448,7 +460,7 @@ def instant(b: InstantIn, u: dict = Depends(m.signed_in)):
         chat.event(b.chat_id, u, "call", "Audio call started" if b.audio else "Call started", ref=mid)
     try:
         import push
-        push.send([k for k in ids if __import__('chat')._status_of(k) != 'dnd'], {"type": "call", "id": mid, "who": u["name"], "audio": bool(b.audio), "title": f'{u["name"]} is calling',
+        push.send([k for k in ids if __import__('chat')._status_of(k) not in __import__('chat').QUIET], {"type": "call", "id": mid, "who": u["name"], "audio": bool(b.audio), "title": f'{u["name"]} is calling',
                               "body": "Audio call" if b.audio else "Video call",
                               "url": f"/meet/{mid}" + ("?audio=1" if b.audio else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
     except Exception:
@@ -597,7 +609,7 @@ def invite(mid: int, b: InviteIn, u: dict = Depends(m.signed_in)):
     try:
         import push
         au = _is_audio(mt)
-        push.send([k for k in added if __import__('chat')._status_of(k) != 'dnd'], {"type": "call", "id": mid, "who": u["name"], "audio": au, "title": f'{u["name"]} is calling',
+        push.send([k for k in added if __import__('chat')._status_of(k) not in __import__('chat').QUIET], {"type": "call", "id": mid, "who": u["name"], "audio": au, "title": f'{u["name"]} is calling',
                   "body": "Added you to a call", "url": f"/meet/{mid}" + ("?audio=1" if au else ""), "tag": f"call-{mid}"}, ttl=45, urgent=True)
     except Exception:
         pass
@@ -650,7 +662,7 @@ def poll(mid: int, sig: int = 0, msg: int = 0, st: str = "", u: dict = Depends(m
         rec = None
     rec_name = next((p["name"] for p in parts if p["id"] == rec), None)
     declined = [r["user_id"] for r in q("SELECT user_id FROM meeting_attendees WHERE meeting_id=:m AND response='declined'", m=mid)] if mt["instant"] else []
-    return m.clean_deep({"sid": me["sid"], "declined": declined, "participants": parts, "signals": sigs, "messages": msgs,
+    return m.clean_deep({"sid": me["sid"], "declined": declined, "lines": _lines(mid) if mt["instant"] else {}, "participants": parts, "signals": sigs, "messages": msgs,
                          "recording_by": rec, "recording_name": rec_name, "lost": [k[1] for k in list(LOST) if k[0] == mid], "cancelled": bool(mt["cancelled"])})
 
 

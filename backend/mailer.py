@@ -1,7 +1,9 @@
 """Outgoing mail through the company's own mail system: sign-in codes, welcome mails and meeting invitations.
 
 Two ways to send, set by the Super Admin in Admin > Sign-in email (kept in data/mail.json) or with SMTP_* in .env:
-  graph  a Microsoft 365 app registration with the Mail.Send permission (no mailbox password)
+  graph  a Microsoft 365 app registration with the Mail.Send permission (no mailbox password).
+         With "shared" it is the connection the Purchase app already uses: its details are read from that app's
+         .env (MAIL_SHARED_ENV) each time, so nothing is copied and a renewed secret works here too.
   smtp   any SMTP server: a Microsoft 365 mailbox, or an office relay without a password"""
 import base64
 import json
@@ -22,6 +24,7 @@ FILE = Path(__file__).resolve().parent / "data" / "mail.json"
 # Overridden only by the tests, which run a stand-in for Microsoft on this machine.
 GRAPH_LOGIN = os.getenv("GRAPH_LOGIN_URL", "https://login.microsoftonline.com").rstrip("/")
 GRAPH_API = os.getenv("GRAPH_API_URL", "https://graph.microsoft.com").rstrip("/")
+SHARED_ENV = Path(os.getenv("MAIL_SHARED_ENV") or r"D:\img\SPRIndent\backend\.env")
 _tok: dict = {}
 
 
@@ -29,9 +32,21 @@ class MailError(Exception):
     """Carries a sentence the Super Admin can act on."""
 
 
+def shared() -> dict:
+    """The Purchase app's Microsoft 365 connection, or {} when this machine does not have it. Never log or return it."""
+    try:
+        lines = SHARED_ENV.read_text("utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return {}
+    env = {k.strip(): v.strip().strip("\"'") for k, eq, v in (ln.partition("=") for ln in lines if not ln.lstrip().startswith("#")) if eq}
+    c = {"tenant": env.get("MS_GRAPH_TENANT_ID", ""), "client_id": env.get("MS_GRAPH_CLIENT_ID", ""), "secret": env.get("MS_GRAPH_CLIENT_SECRET", "")}
+    return c if all(c.values()) else {}
+
+
 def settings() -> dict:
     try:
-        return json.loads(FILE.read_text("utf-8"))
+        c = json.loads(FILE.read_text("utf-8"))
+        return {**c, **(shared() or {"tenant": "", "client_id": "", "secret": ""})} if c.get("shared") else c
     except (OSError, ValueError):
         pass
     if os.getenv("SMTP_HOST"):
@@ -84,7 +99,7 @@ def _graph(c: dict, m: EmailMessage):
               {"Authorization": "Bearer " + _tok["value"], "Content-Type": "application/json"})
     except urllib.error.HTTPError as e:
         _tok.clear()
-        raise MailError({403: "Microsoft 365 refused to send. The app needs the Mail.Send application permission with admin consent",
+        raise MailError({403: f"Microsoft 365 does not let this app send as {c['from']}. In Microsoft 365, allow the app to send from that mailbox (Mail.Send application permission with admin consent)",
                          404: "Microsoft 365 has no mailbox with that sender address"}.get(e.code, f"Microsoft 365 refused the mail (error {e.code})")) from e
 
 
@@ -112,6 +127,8 @@ def deliver(m: EmailMessage):
     c = settings()
     if not c:
         raise MailError("E-mail is not set up yet")
+    if c.get("shared") and not c["secret"]:
+        raise MailError("The Purchase app's Microsoft 365 details could not be read on this server. Enter them here instead")
     m["From"] = c["from"] if c["mode"] == "graph" else f"SPR Workspace <{c['from']}>"
     m["Date"] = formatdate()
     m["Message-ID"] = make_msgid(domain=c["from"].split("@")[-1])
@@ -154,18 +171,38 @@ def send_test(email: str):
     deliver(_mail(email, "SPR Workspace test mail", "Mail from SPR Workspace is working. People can now sign in with a code sent to their company address.\n\n- SPR IT"))
 
 
-def send_welcome(name: str, email: str, username: str, password: str) -> str:
-    """Returns 'sent' (queued), 'not_configured' or 'no_email'."""
+def _details(rows) -> str:
+    return "".join(f'<tr><td style="padding:6px 16px 6px 0;color:#666">{escape(k)}</td><td style="padding:6px 0;font-weight:600">{escape(v)}</td></tr>' for k, v in rows if v)
+
+
+def send_welcome(name: str, email: str, username: str, password: str = "", reset: bool = False) -> dict:
+    """Mails the sign-in details and waits for the answer, so the Super Admin knows whether it went out.
+    Returns {"mail": "sent" | "not_configured" | "no_email" | "failed", "mail_error": why}."""
     if not email:
-        return "no_email"
+        return {"mail": "no_email"}
     if not configured():
-        return "not_configured"
-    m = _mail(email, "Welcome to SPR Workspace",
-              f"Hello {name},\n\nYour SPR Workspace account is ready.\n\n"
-              f"Address:  {os.getenv('APP_URL', '')}\nUsername: {username}\nPassword: {password}\n\n"
-              "Please sign in and change your password from the More / profile menu.\n\n- SPR IT")
-    threading.Thread(target=_send, args=(m,), daemon=True).start()
-    return "sent"
+        return {"mail": "not_configured"}
+    url = os.getenv("APP_URL", "") or "https://chat.sprindia.com"
+    lead = "Your SPR Workspace password was changed by the Super Admin." if reset else "Your SPR Workspace account is ready. Use it to chat, call, meet and share files with everyone at SPR."
+    rows = [("Address", url), ("E-mail", email), ("Username", username), ("Password", password)]
+    how = "Change this password after you sign in: your picture, then Profile." if password else ""
+    code = "You can also sign in without a password: enter your e-mail address and we mail you a code." if email.rpartition("@")[2].lower() in \
+        [d.strip().lower() for d in os.getenv("LOGIN_DOMAINS", "sprindia.com,sprrg.com").split(",")] else ""
+    m = _mail(email, "Your new SPR Workspace password" if reset else "Welcome to SPR Workspace",
+              f"Hello {name},\n\n{lead}\n\n" + "".join(f"{k + ':':<10}{v}\n" for k, v in rows if v) + "\n" + "".join(t + "\n" for t in (how, code) if t) + "\n- SPR IT")
+    m.add_alternative(f"""<div style="font-family:Segoe UI,Arial,sans-serif;color:#222;max-width:520px">
+<div style="background:#5b1a3a;color:#fff;padding:18px 22px;border-radius:8px 8px 0 0;font-size:19px;font-weight:600;border-bottom:3px solid #c8963e">SPR Workspace</div>
+<div style="border:1px solid #e4dbe0;border-top:0;border-radius:0 0 8px 8px;padding:22px">
+<p style="font-size:15px;margin:0 0 12px">Hello {escape(name)},</p><p style="font-size:14px;margin:0 0 14px">{escape(lead)}</p>
+<table style="font-size:14px;border-collapse:collapse;margin:0 0 18px">{_details(rows)}</table>
+<p style="margin:0 0 18px"><a href="{escape(url)}" style="background:#5b1a3a;color:#fff;text-decoration:none;padding:10px 20px;border-radius:6px;font-size:14px;font-weight:600;display:inline-block">Open SPR Workspace</a></p>
+<p style="font-size:13px;color:#555;margin:0">{escape(" ".join(t for t in (how, code) if t))}</p></div></div>""", subtype="html")
+    try:
+        deliver(m)
+    except MailError as e:
+        print("welcome mail not sent:", e)
+        return {"mail": "failed", "mail_error": str(e)}
+    return {"mail": "sent"}
 
 
 def send_invite(email: str, subject: str, body: str, ics: str):

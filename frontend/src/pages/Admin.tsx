@@ -5,26 +5,31 @@ import { Ava, Err, isOnline, Modal, toast } from '../ui'
 import MailSetup from './MailSetup'
 
 type Row = User & { created_at?: string }
-const blank = { id: 0, name: '', username: '', email: '', password: '', role: 'user', title: '', department_id: '', pastel_color: PASTELS[0], is_active: true, send_welcome: true }
+const blank = { id: 0, name: '', username: '', email: '', password: '', role: 'user', title: '', department_id: '', pastel_color: PASTELS[0], is_active: true }
+type Mailed = { mail: string; mail_error?: string }
+const mailNote = (r: Mailed, email: string, what: string) => r.mail === 'sent' ? `${what} were e-mailed to ${email}.` : `${what} were not e-mailed. ${r.mail === 'not_configured' ? 'E-mail is not set up yet. Open the E-mail tab to turn it on.' : r.mail === 'no_email' ? 'This person has no e-mail address.' : r.mail_error || 'The mail could not be sent.'} Give them the details yourself for now, or set a new password later to send it again.`
 
 function UserModal({ init, depts, onClose, onDone }: { init: typeof blank; depts: Dept[]; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState(init), [err, setErr] = useState(''), [busy, setBusy] = useState(false), isNew = !init.id
+  const [f, setF] = useState(init), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [done, setDone] = useState<Mailed | null>(null), isNew = !init.id
   const set = (k: string, v: any) => setF(o => ({ ...o, [k]: v }))
   const save = async () => {
     setBusy(true); setErr('')
     try {
       const body = { name: f.name, username: f.username, email: f.email || null, role: f.role, title: f.title || null, department_id: f.department_id ? +f.department_id : null, pastel_color: f.pastel_color, is_active: f.is_active }
       if (isNew) {
-        const r = await api.post<{ mail: string }>('/users', { ...body, password: f.password, send_welcome: f.send_welcome && !!f.email })
-        toast(r.mail === 'sent' ? 'User created. Welcome e-mail sent.' : r.mail === 'not_configured' ? 'User created. E-mail is not set up on the server, so no welcome mail was sent.' : 'User created')
+        const r = await api.post<Mailed>('/users', { ...body, password: f.password })
+        if (r.mail !== 'sent') { setDone(r); return }
+        toast(`${f.name} added. Sign-in details e-mailed to ${f.email}`)
       } else { await api.put(`/users/${f.id}`, body); toast('Saved') }
       onDone()
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
+  if (done) return <Modal title={`${f.name} was added`} onClose={onDone}><Err e={mailNote(done, f.email, 'Their sign-in details')} />
+    <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn" onClick={onDone}>Done</button></div></Modal>
   return <Modal title={isNew ? 'Add a person' : 'Edit person'} onClose={onClose}>
     <Err e={err} />
     <label>Full name<input value={f.name} onChange={e => set('name', e.target.value)} /></label>
-    <label>E-mail address<input type="email" value={f.email} onChange={e => set('email', e.target.value)} placeholder="name@company.com" /></label>
+    <label>E-mail address<input type="email" value={f.email} onChange={e => set('email', e.target.value)} required={isNew} placeholder="name@sprindia.com" /></label>
     <div className="grid2"><label>Username<input value={f.username} autoCapitalize="none" onChange={e => set('username', e.target.value)} /></label>
       {isNew && <label>Password<input type="text" value={f.password} onChange={e => set('password', e.target.value)} placeholder="8+ characters, letters and numbers" /></label>}</div>
     <div className="grid2"><label>Job title<input value={f.title} onChange={e => set('title', e.target.value)} placeholder="e.g. Accounts Manager" /></label>
@@ -32,8 +37,8 @@ function UserModal({ init, depts, onClose, onDone }: { init: typeof blank; depts
     <div className="grid2"><label>Access<select value={f.role} onChange={e => set('role', e.target.value)}><option value="user">User</option><option value="superadmin">Super Admin</option></select></label>
       {!isNew && <label>Status<select value={f.is_active ? '1' : '0'} onChange={e => set('is_active', e.target.value === '1')}><option value="1">Active</option><option value="0">Deactivated</option></select></label>}</div>
     <div><label>Colour</label><div className="row" style={{ gap: 6 }}>{PASTELS.map(c => <button key={c} type="button" aria-label={c} className={'swatch' + (f.pastel_color === c ? ' on' : '')} style={{ background: c }} onClick={() => set('pastel_color', c)} />)}</div></div>
-    {isNew && <label className="row" style={{ flexDirection: 'row', gap: 8, color: 'var(--ink)' }}><input type="checkbox" checked={f.send_welcome} onChange={e => set('send_welcome', e.target.checked)} />E-mail the sign-in details to this person</label>}
-    <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={busy || !f.name.trim() || !f.username.trim() || (isNew && !f.password)} onClick={save}>{isNew ? 'Add person' : 'Save changes'}</button></div>
+    {isNew && <p className="mute">They get an e-mail with the address of the app, their username and this password.</p>}
+    <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={busy || !f.name.trim() || !f.username.trim() || (isNew && (!f.password || !f.email.trim()))} onClick={save}>{isNew ? (busy ? 'Adding…' : 'Add person') : 'Save changes'}</button></div>
   </Modal>
 }
 
@@ -52,15 +57,15 @@ function People({ me }: { me: User }) {
         <td data-l="E-mail">{u.email || '—'}</td><td data-l="Username"><code>{u.username}</code></td><td data-l="Department">{dn(u.department_id)}</td>
         <td data-l="Access"><span className={'badge ' + (u.role === 'superadmin' ? 'warn' : 'mute')}>{roleLabel({ role: u.role })}</span></td>
         <td data-l="Status"><span className={'badge ' + (u.is_active ? 'ok' : 'err')}>{u.is_active ? 'Active' : 'Deactivated'}</span></td>
-        <td className="nowrap acts-c"><button className="btn ghost sm" onClick={() => setEdit({ ...blank, id: u.id, name: u.name, username: u.username, email: u.email || '', role: u.role, title: u.title || '', department_id: u.department_id ? String(u.department_id) : '', pastel_color: u.pastel_color, is_active: !!u.is_active, password: '', send_welcome: false })}><Icon n="edit" size={14} /> Edit</button>{' '}
+        <td className="nowrap acts-c"><button className="btn ghost sm" onClick={() => setEdit({ ...blank, id: u.id, name: u.name, username: u.username, email: u.email || '', role: u.role, title: u.title || '', department_id: u.department_id ? String(u.department_id) : '', pastel_color: u.pastel_color, is_active: !!u.is_active, password: '' })}><Icon n="edit" size={14} /> Edit</button>{' '}
           <button className="btn ghost sm" onClick={() => { setPw(u); setNpw(''); setPerr('') }}><Icon n="key" size={14} /> Password</button>
           {u.id !== me.id && u.is_active ? <> <button className="btn danger sm" onClick={() => confirm(`Deactivate ${u.name}? They will be signed out and cannot sign in again until you reactivate them.`) && api.del(`/users/${u.id}`).then(() => { toast('Deactivated'); load() }).catch(e => toast(e.message))}>Deactivate</button></> : null}</td></tr>)}</tbody></table></div></div>
     {edit && <UserModal init={edit} depts={depts} onClose={() => setEdit(null)} onDone={() => { setEdit(null); load() }} />}
     {pw && <Modal title={`New password for ${pw.name}`} onClose={() => setPw(null)}><Err e={perr} />
       <label>New password<input type="text" value={npw} onChange={e => setNpw(e.target.value)} placeholder="8+ characters, letters and numbers" /></label>
-      <p className="mute">They are signed out everywhere and must use this password next time.</p>
+      <p className="mute">They are signed out everywhere and must use this password next time. {pw.email ? `It is e-mailed to ${pw.email}.` : 'They have no e-mail address, so give it to them yourself.'}</p>
       <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn ghost" onClick={() => setPw(null)}>Cancel</button>
-        <button className="btn" disabled={!npw} onClick={() => api.put(`/users/${pw.id}/reset-password`, { password: npw }).then(() => { toast('Password changed'); setPw(null) }).catch(e => setPerr(e.message))}>Change password</button></div></Modal>}
+        <button className="btn" disabled={!npw} onClick={() => api.put<Mailed>(`/users/${pw.id}/reset-password`, { password: npw }).then(r => { if (r.mail === 'sent' || r.mail === 'no_email') { toast(r.mail === 'sent' ? 'Password changed and e-mailed' : 'Password changed'); setPw(null) } else { setNpw(''); setPerr('The password was changed. ' + mailNote(r, pw.email || '', 'The new details')) } }).catch(e => setPerr(e.message))}>Change password</button></div></Modal>}
   </>
 }
 
@@ -96,7 +101,7 @@ function Audit() {
 export default function Admin({ me }: { me: User }) {
   const [tab, setTab] = useState<'people' | 'departments' | 'mail' | 'audit'>('people')
   return <div className="page">
-    <div className="chiprow" style={{ marginBottom: 16 }}>{([['people', 'People'], ['departments', 'Departments'], ['mail', 'Sign-in email'], ['audit', 'Audit log']] as const).map(([k, l]) => <button key={k} className={'fchip' + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{l}</button>)}</div>
+    <div className="chiprow" style={{ marginBottom: 16 }}>{([['people', 'People'], ['departments', 'Departments'], ['mail', 'E-mail'], ['audit', 'Audit log']] as const).map(([k, l]) => <button key={k} className={'fchip' + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{l}</button>)}</div>
     {tab === 'people' ? <People me={me} /> : tab === 'departments' ? <Departments /> : tab === 'mail' ? <MailSetup me={me} /> : <Audit />}
   </div>
 }
