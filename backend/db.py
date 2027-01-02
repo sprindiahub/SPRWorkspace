@@ -48,6 +48,7 @@ users = Table("users", meta,
               Column("token_ver", Integer, nullable=False, default=1),
               Column("status", String(12), nullable=False, default="available"),   # available|busy|dnd|away
               Column("status_until", DateTime),
+              Column("status_msg", String(140)),
               Column("created_at", DateTime, default=datetime.utcnow))
 
 tasks = Table("tasks", meta,
@@ -122,6 +123,7 @@ chat_members = Table("chat_members", meta,
                      Column("removed", Integer, nullable=False, default=0),
                      Column("read_upto", Integer),
                      Column("last_read_id", Integer, nullable=False, default=0),
+                     Column("pinned", Integer, nullable=False, default=0),
                      Column("mute", Integer, nullable=False, default=0),     # 0 all alerts | 1 muted | 2 mentions only
                      Column("created_at", DateTime, default=datetime.utcnow),
                      UniqueConstraint("chat_id", "user_id", name="uq_chat_user"),
@@ -139,6 +141,9 @@ messages = Table("messages", meta,
                  Column("deleted", Integer, nullable=False, default=0),
                  Column("kind", String(12)),                       # NULL = normal message; call|call_end|rec|rec_saved|sys = event row
                  Column("ref", Integer),                           # meeting id for call/recording events
+                 Column("pinned_by", Integer),                     # who pinned it to the top of the chat
+                 Column("forwarded", String(120)),                 # original author when forwarded
+                 Column("poll", Text),                             # JSON {options, multi, closed}; body is the question
                  Column("created_at", DateTime, default=datetime.utcnow),
                  Index("ix_msg_chat", "chat_id", "id"))
 
@@ -252,12 +257,35 @@ audit_logs = Table("audit_logs", meta,
                    Column("created_at", DateTime, default=datetime.utcnow))
 
 
+saved_messages = Table("saved_messages", meta,
+                       Column("id", Integer, primary_key=True, autoincrement=True),
+                       Column("user_id", Integer, nullable=False),
+                       Column("message_id", Integer, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False),
+                       Column("created_at", DateTime, default=datetime.utcnow),
+                       UniqueConstraint("user_id", "message_id", name="uq_saved"))
+
+poll_votes = Table("poll_votes", meta,
+                   Column("id", Integer, primary_key=True, autoincrement=True),
+                   Column("message_id", Integer, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False),
+                   Column("user_id", Integer, nullable=False),
+                   Column("opt", Integer, nullable=False),
+                   UniqueConstraint("message_id", "user_id", "opt", name="uq_vote"))
+
+later_messages = Table("later_messages", meta,
+                       Column("id", Integer, primary_key=True, autoincrement=True),
+                       Column("chat_id", Integer, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False),
+                       Column("user_id", Integer, nullable=False),
+                       Column("body", Text, nullable=False),
+                       Column("send_at", DateTime, nullable=False),
+                       Index("ix_later_at", "send_at"))
+
+
 def init_schema():
     meta.create_all(engine)
     # create_all never alters an existing table, so add columns introduced after the first release here
     from sqlalchemy import inspect
     ucols = {c["name"] for c in inspect(engine).get_columns("users")}
-    for col, ddl in (("phone", "VARCHAR(30)"), ("photo", "VARCHAR(80)"), ("status", "VARCHAR(12) NOT NULL DEFAULT 'available'"), ("status_until", "DATETIME")):
+    for col, ddl in (("phone", "VARCHAR(30)"), ("photo", "VARCHAR(80)"), ("status", "VARCHAR(12) NOT NULL DEFAULT 'available'"), ("status_until", "DATETIME"), ("status_msg", "VARCHAR(140)")):
         if col not in ucols:
             with engine.begin() as c:
                 c.execute(text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
@@ -265,8 +293,8 @@ def init_schema():
     if "meeting_id" not in cols:
         with engine.begin() as c:
             c.execute(text("ALTER TABLE notifications ADD COLUMN meeting_id INTEGER"))
-    for tbl, add in (("messages", (("kind", "VARCHAR(12)"), ("ref", "INTEGER"))),
-                     ("chat_members", (("mute", "INTEGER NOT NULL DEFAULT 0"),)),
+    for tbl, add in (("messages", (("kind", "VARCHAR(12)"), ("ref", "INTEGER"), ("pinned_by", "INTEGER"), ("forwarded", "VARCHAR(120)"), ("poll", "TEXT"))),
+                     ("chat_members", (("mute", "INTEGER NOT NULL DEFAULT 0"), ("pinned", "INTEGER NOT NULL DEFAULT 0"))),
                      ("meeting_attendees", (("invited_at", "DATETIME"),)),
                      ("meetings", (("call_started_at", "DATETIME"), ("ended_at", "DATETIME"), ("had_joined", "INTEGER NOT NULL DEFAULT 0"), ("instant", "INTEGER NOT NULL DEFAULT 0")))):
         have = {c["name"] for c in inspect(engine).get_columns(tbl)}

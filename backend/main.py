@@ -3,13 +3,14 @@ Login is JWT (same pattern as the other SPR apps) and the SPR App Hub can sign u
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
 import bcrypt
 import jwt
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -50,7 +51,7 @@ def make_token(u: dict) -> str:
 def public_user(u: dict) -> dict:
     return {"id": u["id"], "username": u["username"], "name": u["name"], "email": u.get("email"),
             "role": u["role"], "title": u.get("title"), "department_id": u.get("department_id"), "pastel_color": u["pastel_color"],
-            "phone": u.get("phone"), "photo": u.get("photo")}
+            "phone": u.get("phone"), "photo": u.get("photo"), "status_msg": u.get("status_msg")}
 
 
 def signed_in(cred: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
@@ -129,11 +130,24 @@ def _check_new_pw(pw: str):
         raise HTTPException(400, "Password must be at least 8 characters with letters and numbers")
 
 
+_fails: dict = {}                       # wrong-password times per username and address
+
+
 @app.post("/api/auth/login")
-def login(b: Login):
-    u = q1("SELECT * FROM users WHERE username=:u", u=b.username.strip())
+def login(b: Login, request: Request):
+    name = b.username.strip()
+    key = (name.lower(), request.client.host if request.client else "")
+    now = time.time()
+    tries = [t for t in _fails.get(key, []) if now - t < 300]
+    if len(tries) >= 10:
+        raise HTTPException(429, "Too many wrong passwords. Wait five minutes and try again")
+    u = q1("SELECT * FROM users WHERE username=:u", u=name) or q1("SELECT * FROM users WHERE LOWER(username)=:u", u=name.lower())
     if not u or not u["is_active"] or not check_pw(b.password, u["pw_hash"]):
+        if len(_fails) > 5000:
+            _fails.clear()
+        _fails[key] = tries + [now]
         raise HTTPException(401, "Wrong username or password")
+    _fails.pop(key, None)
     audit(u["id"], "login")
     t = make_token(u)
     return {"token": t, "access_token": t, "user": public_user(u)}
@@ -209,7 +223,7 @@ def create_user(b: UserIn, a: dict = Depends(sa_only)):
     if not b.password:
         raise HTTPException(400, "Password is required")
     _check_new_pw(b.password)
-    if q1("SELECT id FROM users WHERE username=:u", u=b.username.strip()):
+    if q1("SELECT id FROM users WHERE LOWER(username)=:u", u=b.username.strip().lower()):
         raise HTTPException(400, "That username is already taken")
     if b.email and q1("SELECT id FROM users WHERE LOWER(email)=:e", e=b.email.strip().lower()):
         raise HTTPException(400, "That e-mail is already used by another person")
@@ -229,7 +243,7 @@ def update_user(uid: int, b: UserIn, a: dict = Depends(sa_only)):
     cur = q1("SELECT * FROM users WHERE id=:i", i=uid)
     if not cur:
         raise HTTPException(404, "User not found")
-    if q1("SELECT id FROM users WHERE username=:u AND id<>:i", u=b.username.strip(), i=uid):
+    if q1("SELECT id FROM users WHERE LOWER(username)=:u AND id<>:i", u=b.username.strip().lower(), i=uid):
         raise HTTPException(400, "That username is already taken")
     if b.email and q1("SELECT id FROM users WHERE LOWER(email)=:e AND id<>:i", e=b.email.strip().lower(), i=uid):
         raise HTTPException(400, "That e-mail is already used by another person")
@@ -318,7 +332,7 @@ def _attach_participants(rows: list):
 @app.get("/api/tasks/stats")
 def stats(u: dict = Depends(signed_in)):
     vis, p = _vis(u)
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    today = (datetime.utcnow() + timedelta(minutes=int(os.getenv("APP_TZ_MINUTES", "330")))).strftime("%Y-%m-%d")
     base = f"FROM tasks t WHERE {vis}"
     one = lambda extra, **k: q1(f"SELECT COUNT(*) AS n {base} {extra}", **p, **k)["n"]
     prio = {r["priority"]: r["n"] for r in q(f"SELECT t.priority,COUNT(*) AS n {base} AND t.status='Open' GROUP BY t.priority", **p)}
@@ -411,6 +425,11 @@ def _valid_task(b: TaskIn):
         raise HTTPException(400, "Priority must be Low, Medium, High or Urgent")
     if b.due_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", b.due_date):
         raise HTTPException(400, "Due date must be YYYY-MM-DD")
+    if b.due_date:
+        try:
+            datetime.strptime(b.due_date, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(400, "That due date does not exist in the calendar")
 
 
 @app.post("/api/tasks")
@@ -483,7 +502,7 @@ def add_participant(tid: int, b: PartIn, u: dict = Depends(signed_in)):
     if not t:
         raise HTTPException(404, "Task not found")
     if u["role"] != "superadmin" and t["created_by"] != u["id"]:
-        raise HTTPException(403, "Only the task creator or an admin can add people to this task")
+        raise HTTPException(403, "Only the task creator or the Super Admin can add people to this task")
     if not q1("SELECT id FROM users WHERE id=:i AND is_active=1", i=b.user_id):
         raise HTTPException(400, "User not found")
     if b.user_id == t["created_by"] or q1("SELECT id FROM task_participants WHERE task_id=:t AND user_id=:u", t=tid, u=b.user_id):
@@ -500,7 +519,7 @@ def remove_participant(tid: int, uid: int, u: dict = Depends(signed_in)):
     if not t:
         raise HTTPException(404, "Task not found")
     if u["role"] != "superadmin" and t["created_by"] != u["id"]:
-        raise HTTPException(403, "Only the task creator or an admin can remove people")
+        raise HTTPException(403, "Only the task creator or the Super Admin can remove people")
     x("DELETE FROM task_participants WHERE task_id=:t AND user_id=:u", t=tid, u=uid)
     _touch(tid)
     return {"ok": True}
@@ -563,6 +582,8 @@ app.include_router(meetings.router)
 app.include_router(profile_api.router)
 import push  # noqa: E402  (Web Push for phones and browsers)
 app.include_router(push.router)
+import extras  # noqa: E402  (pins, saved, forward, polls, typing, send later)
+app.include_router(extras.router)
 
 
 # ---------------------------------------------------------------- front end (built React app)

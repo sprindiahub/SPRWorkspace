@@ -23,9 +23,9 @@ export const startRing = () => {
   stopRing(); unlockAudio()
   const play = () => { if (!ctx) return; const t = ctx.currentTime + 0.02, k = RINGTONES[getRingtone()]; k.at.forEach(o => tone(k.f, t + o, k.w === 'square' ? 0.18 : 0.6, k.w === 'square' ? 0.08 : 0.22, k.w)) }
   play(); timer = setInterval(play, 3000)
-  const v = () => { try { navigator.vibrate?.([700, 300, 700]) } catch { /* unsupported */ } }
+  const v = () => { try { if ((navigator as any).userActivation?.hasBeenActive !== false) navigator.vibrate?.([700, 300, 700]) } catch { /* unsupported */ } }
   v(); vib = setInterval(v, 3000)
 }
-export const stopRing = () => { clearInterval(timer); clearInterval(vib); timer = vib = null; try { navigator.vibrate?.(0) } catch { /* unsupported */ } }
+export const stopRing = () => { clearInterval(timer); clearInterval(vib); timer = vib = null; try { if ((navigator as any).userActivation?.hasBeenActive !== false) navigator.vibrate?.(0) } catch { /* unsupported */ } }
 export const previewRing = () => { stopRing(); unlockAudio(); if (!ctx) return; const t = ctx.currentTime + 0.02, k = RINGTONES[getRingtone()]; k.at.forEach(o => tone(k.f, t + o, k.w === 'square' ? 0.18 : 0.6, k.w === 'square' ? 0.08 : 0.22, k.w)) }
 export const ding = () => { if (!msgSoundOn()) return; unlockAudio(); if (ctx) { const t = ctx.currentTime + 0.01; tone([880], t, 0.14, 0.12); tone([1175], t + 0.12, 0.2, 0.12) } }

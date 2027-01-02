@@ -7,6 +7,7 @@ Rules (enforced here on the server, never only in the screen):
   history up to the moment they were removed (chat_members.read_upto).
 """
 from datetime import datetime, timedelta
+import json
 import re
 import secrets
 import time
@@ -21,6 +22,7 @@ import main as m
 from db import audit, insert, q, q1, x
 
 router = APIRouter()
+ST_SQL = "CASE WHEN us.status_until IS NOT NULL AND us.status_until<:now THEN 'available' ELSE COALESCE(us.status,'available') END"
 FILES = db.BASE / "data" / "files"
 MAX_FILE = 25 * 1024 * 1024
 REACTIONS = ("like", "heart", "done")
@@ -152,7 +154,7 @@ def teams(u: dict = Depends(m.signed_in)):
         t["members"] = q1("SELECT COUNT(*) AS n FROM team_members WHERE team_id=:t AND removed=0", t=t["id"])["n"]
         t["channels"] = q("""SELECT c.id,c.name,c.description,
                              (SELECT COUNT(*) FROM messages g WHERE g.chat_id=c.id AND g.deleted=0 AND g.user_id<>:u
-                                AND g.id>COALESCE(cm.last_read_id,0)) AS unread,
+                                AND g.kind IS NULL AND g.id>COALESCE(cm.last_read_id,0)) AS unread,
                              COALESCE(cm.removed,0) AS removed
                              FROM chats c LEFT JOIN chat_members cm ON cm.chat_id=c.id AND cm.user_id=:u
                              WHERE c.team_id=:t ORDER BY c.id""", u=u["id"], t=t["id"])
@@ -285,15 +287,16 @@ def channel_create(tid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
 
 @router.put("/api/chats/{cid}/rename")
 def chat_rename(cid: int, b: ChannelIn, a: dict = Depends(m.sa_only)):
-    c = q1("SELECT kind FROM chats WHERE id=:i", i=cid)
+    c = q1("SELECT kind,name,team_id FROM chats WHERE id=:i", i=cid)
     if not c or c["kind"] == "direct":
         raise HTTPException(404, "Chat not found")
     if not b.name.strip():
         raise HTTPException(400, "Name is required")
-    old = q1("SELECT name FROM chats WHERE id=:i", i=cid)["name"]
+    if c["kind"] == "channel" and q1("SELECT id FROM chats WHERE team_id=:t AND LOWER(name)=:n AND id<>:i", t=c["team_id"], n=b.name.strip().lower(), i=cid):
+        raise HTTPException(400, "That channel already exists in this team")
     x("UPDATE chats SET name=:n, description=:d WHERE id=:i", n=b.name.strip(), d=(b.description or "").strip() or None, i=cid)
-    if old != b.name.strip():
-        event(cid, a, "sys", f"{a['name']} changed the group name to {b.name.strip()}")
+    if c["name"] != b.name.strip():
+        event(cid, a, "sys", f"{a['name']} renamed the {'channel' if c['kind'] == 'channel' else 'group'} to {b.name.strip()}")
     return {"ok": True}
 
 
@@ -334,7 +337,7 @@ def group_add(cid: int, b: MembersIn, a: dict = Depends(m.sa_only)):
         raise HTTPException(400, "Members of a team channel are managed from the team")
     for i in b.user_ids:
         who = q1("SELECT name FROM users WHERE id=:i AND is_active=1", i=i)
-        if who:
+        if who and not q1("SELECT id FROM chat_members WHERE chat_id=:c AND user_id=:u AND removed=0", c=cid, u=i):
             _chat_add(cid, i)
             event(cid, a, "sys", f"{a['name']} added {who['name']} to the chat")
     audit(a["id"], "group_add_members", details=f"{cid}:{b.user_ids}")
@@ -346,6 +349,8 @@ def group_remove(cid: int, uid: int, a: dict = Depends(m.sa_only)):
     c = q1("SELECT kind FROM chats WHERE id=:i", i=cid)
     if not c or c["kind"] != "group":
         raise HTTPException(400, "Members of a team channel are managed from the team")
+    if not q1("SELECT id FROM chat_members WHERE chat_id=:c AND user_id=:u AND removed=0", c=cid, u=uid):
+        raise HTTPException(404, "That person is not in this chat")
     _chat_remove(cid, uid)
     who = q1("SELECT name FROM users WHERE id=:i", i=uid)
     if who:
@@ -385,29 +390,35 @@ def _access(cid: int, u: dict):
     return c, mem, cutoff, not mem["removed"]
 
 
+def plain(t):
+    """Message text without the bold and italic marks, for previews and notifications."""
+    t = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", t or "")
+    return re.sub(r"(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])", r"\1", t).strip()
+
+
 def _snippet(r):
     if r["deleted"]:
         return "Message deleted"
-    return (r["body"] or "").strip()[:80] or ("Attachment: " + (r["file_name"] or "file"))
+    return plain(r["body"])[:80] or ("Attachment: " + (r["file_name"] or "file"))
 
 
 @router.get("/api/chats")
 def chat_list(u: dict = Depends(m.signed_in)):
-    rows = q("""SELECT c.id,c.kind,c.name,c.description,c.team_id,cm.removed,cm.read_upto,cm.last_read_id
+    rows = q("""SELECT c.id,c.kind,c.name,c.description,c.team_id,cm.removed,cm.read_upto,cm.last_read_id,cm.pinned,cm.mute
                 FROM chat_members cm JOIN chats c ON c.id=cm.chat_id WHERE cm.user_id=:u""", u=u["id"])
     out = []
     for c in rows:
         cut = c["read_upto"] if c["removed"] and c["read_upto"] is not None else 10 ** 12
-        last = q1("""SELECT g.id,g.user_id,g.body,g.deleted,g.file_name,g.created_at,us.name AS user_name FROM messages g
+        last = q1("""SELECT g.id,g.user_id,g.body,g.deleted,g.file_name,g.kind,g.created_at,us.name AS user_name FROM messages g
                      JOIN users us ON us.id=g.user_id WHERE g.chat_id=:c AND g.id<=:cut ORDER BY g.id DESC LIMIT 1""", c=c["id"], cut=cut)
         unread = 0 if c["removed"] else q1(
-            "SELECT COUNT(*) AS n FROM messages WHERE chat_id=:c AND id>:r AND user_id<>:u AND deleted=0", c=c["id"], r=c["last_read_id"], u=u["id"])["n"]
+            "SELECT COUNT(*) AS n FROM messages WHERE chat_id=:c AND id>:r AND user_id<>:u AND deleted=0 AND kind IS NULL", c=c["id"], r=c["last_read_id"], u=u["id"])["n"]
         item = {"id": c["id"], "kind": c["kind"], "name": c["name"], "description": c["description"], "team_id": c["team_id"],
-                "removed": c["removed"], "unread": unread,
-                "last": ({"text": _snippet(last), "at": last["created_at"], "by": last["user_name"], "mine": last["user_id"] == u["id"]} if last else None)}
+                "removed": c["removed"], "unread": unread, "pinned": c["pinned"] or 0, "mute": c["mute"] or 0,
+                "last": ({"text": _snippet(last), "at": last["created_at"], "by": last["user_name"], "mine": last["user_id"] == u["id"], "sys": bool(last["kind"])} if last else None)}
         if c["kind"] == "direct":
-            o = q1("""SELECT us.id,us.name,us.title,us.pastel_color,us.last_seen FROM chat_members x JOIN users us ON us.id=x.user_id
-                      WHERE x.chat_id=:c AND x.user_id<>:u""", c=c["id"], u=u["id"])
+            o = q1(f"""SELECT us.id,us.name,us.title,us.pastel_color,us.last_seen,{ST_SQL} AS status FROM chat_members x JOIN users us ON us.id=x.user_id
+                      WHERE x.chat_id=:c AND x.user_id<>:u""", c=c["id"], u=u["id"], now=datetime.utcnow())
             item["other"] = o
             item["name"] = o["name"] if o else "Unknown"
         elif c["kind"] == "group":
@@ -417,7 +428,6 @@ def chat_list(u: dict = Depends(m.signed_in)):
     return {"chats": m.clean_deep(out)}
 
 
-ST_SQL = "CASE WHEN us.status_until IS NOT NULL AND us.status_until<:now THEN 'available' ELSE COALESCE(us.status,'available') END"
 _sweep_at = 0.0
 
 
@@ -440,6 +450,22 @@ def alertees(chat_id: int, sender_id: int, body: str) -> list:
     return [r["user_id"] for r in rows if _wants(r["mute"] or 0, r["st"], r["username"], body)]
 
 
+def _missed(meeting_id: int, user_id: int, who: str):
+    """Log one missed call and alert the person, once per call."""
+    if q1("SELECT 1 AS x FROM call_missed WHERE meeting_id=:m AND user_id=:u", m=meeting_id, u=user_id):
+        return
+    try:
+        insert(db.call_missed, meeting_id=meeting_id, user_id=user_id)
+    except Exception:
+        return
+    insert(db.notifications, user_id=user_id, meeting_id=meeting_id, message=f"Missed call from {who}", is_read=0)
+    try:
+        import push
+        push.send([user_id], {"type": "missed", "title": "Missed call", "body": f"{who} called you", "url": "/calls", "tag": f"call-{meeting_id}"}, ttl=86400)
+    except Exception:
+        pass
+
+
 def sweep_missed():
     """A call nobody answered becomes a 'Missed call' entry plus an alert, even if the person's apps were all closed."""
     global _sweep_at
@@ -452,16 +478,7 @@ def sweep_missed():
                   WHERE mt.instant=1 AND mt.cancelled=0 AND a.response='pending' AND COALESCE(a.invited_at,mt.start_at)<:old AND COALESCE(a.invited_at,mt.start_at)>:lim
                   AND NOT EXISTS (SELECT 1 FROM call_missed k WHERE k.meeting_id=mt.id AND k.user_id=a.user_id) LIMIT 50""",
                  old=n - timedelta(seconds=45), lim=n - timedelta(hours=12)):
-        try:
-            insert(db.call_missed, meeting_id=r["id"], user_id=r["user_id"])
-        except Exception:
-            continue
-        insert(db.notifications, user_id=r["user_id"], meeting_id=r["id"], message=f"Missed call from {r['who']}", is_read=0)
-        try:
-            import push
-            push.send([r["user_id"]], {"type": "missed", "title": "Missed call", "body": f"{r['who']} called you", "url": "/notifications", "tag": f"call-{r['id']}"}, ttl=86400)
-        except Exception:
-            pass
+        _missed(r["id"], r["user_id"], r["who"])
 
 
 @router.get("/api/notify/feed")
@@ -495,12 +512,12 @@ def notify_feed(msg: int = -1, note: int = -1, call: int = -1, u: dict = Depends
                       WHERE g.id>:a AND g.user_id<>:u AND g.deleted=0 AND g.kind IS NULL ORDER BY g.id LIMIT 5""", u=u["id"], a=msg):
             if not _wants(r["mute"] or 0, st, r["me_user"], r["body"]):
                 continue
-            body = (r["body"] or "").strip() or ("Sent a file: " + (r["file_name"] or "attachment"))
+            body = plain(r["body"]) or ("Sent a file: " + (r["file_name"] or "attachment"))
             title = r["sender"] if r["kind"] == "direct" else f'{r["sender"]} in {r["cname"] or "chat"}'
             items.append({"title": title, "body": body[:160], "path": f'/chat/{r["chat_id"]}', "chat_id": r["chat_id"]})
     if note >= 0 and st != "dnd":
         for r in q("SELECT id,message,chat_id,meeting_id,task_id FROM notifications WHERE user_id=:u AND id>:a AND message NOT LIKE '% started a meeting:%' ORDER BY id LIMIT 5", u=u["id"], a=note):
-            path = f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/activity')
+            path = f'/meet/{r["meeting_id"]}' if r["meeting_id"] else (f'/chat/{r["chat_id"]}' if r["chat_id"] else '/notifications')
             items.append({"title": "SPR Workspace", "body": (r["message"] or "")[:160], "path": path})
     return {"msg": mx, "note": nx, "call": cx, "items": items, "calls": calls, "ringing": ringing, "status": st}
 
@@ -535,7 +552,7 @@ def set_mute(cid: int, b: MuteIn, u: dict = Depends(m.signed_in)):
 @router.get("/api/chats/unread-count")
 def chat_unread(u: dict = Depends(m.signed_in)):
     n = q1("""SELECT COUNT(*) AS n FROM messages g JOIN chat_members cm ON cm.chat_id=g.chat_id AND cm.user_id=:u
-              WHERE cm.removed=0 AND g.id>cm.last_read_id AND g.user_id<>:u AND g.deleted=0""", u=u["id"])["n"]
+              WHERE cm.removed=0 AND g.id>cm.last_read_id AND g.user_id<>:u AND g.deleted=0 AND g.kind IS NULL""", u=u["id"])["n"]
     return {"count": n}
 
 
@@ -543,17 +560,18 @@ def chat_unread(u: dict = Depends(m.signed_in)):
 def chat_info(cid: int, u: dict = Depends(m.signed_in)):
     c, mem, cut, can_post = _access(cid, u)
     info = {"id": c["id"], "kind": c["kind"], "name": c["name"], "description": c["description"], "team_id": c["team_id"],
-            "removed": mem["removed"], "can_post": can_post, "mute": mem["mute"] or 0}
+            "removed": mem["removed"], "can_post": can_post, "mute": mem["mute"] or 0, "pinned": mem["pinned"] or 0}
     if c["team_id"]:
         info["team_name"] = q1("SELECT name FROM teams WHERE id=:i", i=c["team_id"])["name"]
     if c["kind"] == "direct":
-        o = q1("""SELECT us.id,us.name,us.title,us.email,us.pastel_color,us.last_seen FROM chat_members x JOIN users us ON us.id=x.user_id
-                  WHERE x.chat_id=:c AND x.user_id<>:u""", c=cid, u=u["id"])
+        o = q1(f"""SELECT us.id,us.name,us.title,us.email,us.phone,us.pastel_color,us.last_seen,us.status_msg,{ST_SQL} AS status
+                  FROM chat_members x JOIN users us ON us.id=x.user_id
+                  WHERE x.chat_id=:c AND x.user_id<>:u""", c=cid, u=u["id"], now=datetime.utcnow())
         info["other"] = o
         info["name"] = o["name"] if o else "Unknown"
     else:
-        info["members"] = q("""SELECT us.id,us.name,us.title,us.pastel_color,us.username FROM chat_members x JOIN users us ON us.id=x.user_id
-                               WHERE x.chat_id=:c AND x.removed=0 ORDER BY us.name""", c=cid)
+        info["members"] = q(f"""SELECT us.id,us.name,us.title,us.pastel_color,us.username,us.last_seen,{ST_SQL} AS status FROM chat_members x JOIN users us ON us.id=x.user_id
+                               WHERE x.chat_id=:c AND x.removed=0 ORDER BY us.name""", c=cid, now=datetime.utcnow())
     return m.clean_deep(info)
 
 
@@ -568,11 +586,21 @@ def _shape(rows: List[dict]) -> List[dict]:
     rx = {}
     for r in q(f"SELECT message_id,user_id,kind FROM reactions WHERE message_id IN ({','.join(str(int(i)) for i in ids)})"):
         rx.setdefault(r["message_id"], {}).setdefault(r["kind"], []).append(r["user_id"])
+    votes = {}
+    polls = [int(r["id"]) for r in rows if r["poll"] and not r["deleted"]]
+    if polls:
+        for v in q(f"SELECT message_id,user_id,opt FROM poll_votes WHERE message_id IN ({','.join(map(str, polls))})"):
+            votes.setdefault(v["message_id"], {}).setdefault(v["opt"], []).append(v["user_id"])
     out = []
     for r in rows:
         d = {"id": r["id"], "chat_id": r["chat_id"], "user_id": r["user_id"], "user_name": r["user_name"], "user_color": r["user_color"],
              "body": None if r["deleted"] else r["body"], "deleted": r["deleted"], "edited": r["edited"], "created_at": r["created_at"],
-             "reactions": rx.get(r["id"], {}), "reply": None, "file": None, "kind": r.get("kind"), "ref": r.get("ref")}
+             "reactions": rx.get(r["id"], {}), "reply": None, "file": None, "kind": r.get("kind"), "ref": r.get("ref"),
+             "pinned": bool(r["pinned_by"]) and not r["deleted"], "forwarded": None if r["deleted"] else r["forwarded"], "poll": None}
+        if r["poll"] and not r["deleted"]:
+            p = json.loads(r["poll"])
+            d["poll"] = {"options": [{"text": o, "votes": votes.get(r["id"], {}).get(n, [])} for n, o in enumerate(p["options"])],
+                         "multi": p["multi"], "closed": p["closed"]}
         if r["file_key"] and not r["deleted"]:
             d["file"] = {"name": r["file_name"], "size": r["file_size"], "type": r["file_type"]}
         if r["reply_to"]:
@@ -598,7 +626,13 @@ def messages(cid: int, after: int = 0, before: int = 0, limit: int = 60, u: dict
             sql += " AND g.id<:b"
             p["b"] = before
         rows = list(reversed(q(sql + " ORDER BY g.id DESC LIMIT :l", l=limit, **p)))
-    return {"messages": _shape(rows), "removed": mem["removed"], "can_post": can_post}
+    res = {"messages": _shape(rows), "removed": mem["removed"], "can_post": can_post, "typing": [], "seen": []}
+    if can_post:
+        import extras
+        res["typing"] = extras.typing_in(cid, u["id"])
+        if c["kind"] != "channel":                     # who has read how far, for the Seen marks
+            res["seen"] = q("SELECT user_id,last_read_id FROM chat_members WHERE chat_id=:c AND removed=0 AND user_id<>:u", c=cid, u=u["id"])
+    return res
 
 
 class MsgIn(BaseModel):
@@ -607,22 +641,23 @@ class MsgIn(BaseModel):
 
 
 def _mentions(chat: dict, body: str, u: dict):
-    names = set(re.findall(r"@([A-Za-z0-9._-]{3,40})", body or ""))
+    names = {n.lower().rstrip(".") for n in re.findall(r"@([A-Za-z0-9._-]{3,40})", body or "")}
     if not names:
         return
     title = chat["name"] or "a chat"
     for r in q("""SELECT us.id,us.username FROM chat_members cm JOIN users us ON us.id=cm.user_id
                   WHERE cm.chat_id=:c AND cm.removed=0 AND us.is_active=1""", c=chat["id"]):
-        if r["username"] in names and r["id"] != u["id"]:
+        if r["username"].lower() in names and r["id"] != u["id"]:
             insert(db.notifications, user_id=r["id"], chat_id=chat["id"], message=f"{u['name']} mentioned you in {title}", is_read=0)
 
 
-def _post(c, u, body, reply_to=None, file=None, kind=None, ref=None) -> dict:
+def _post(c, u, body, reply_to=None, file=None, kind=None, ref=None, forwarded=None, poll=None) -> dict:
     if reply_to and not q1("SELECT id FROM messages WHERE id=:i AND chat_id=:c", i=reply_to, c=c["id"]):
         reply_to = None
     f = file or {}
     mid = insert(db.messages, chat_id=c["id"], user_id=u["id"], body=body, reply_to=reply_to, edited=0, deleted=0,
-                 file_name=f.get("name"), file_key=f.get("key"), file_size=f.get("size"), file_type=f.get("type"), kind=kind, ref=ref)
+                 file_name=f.get("name"), file_key=f.get("key"), file_size=f.get("size"), file_type=f.get("type"), kind=kind, ref=ref,
+                 forwarded=forwarded, poll=poll)
     x("UPDATE chat_members SET last_read_id=:m WHERE chat_id=:c AND user_id=:u", m=mid, c=c["id"], u=u["id"])
     _mentions(c, body or "", u)
     if not kind:
@@ -630,7 +665,7 @@ def _post(c, u, body, reply_to=None, file=None, kind=None, ref=None) -> dict:
             import push
             to = alertees(c["id"], u["id"], body or "")
             nm = u["name"] if c["kind"] == "direct" else f'{u["name"]} in {c["name"] or "chat"}'
-            push.send(to, {"type": "msg", "title": nm, "body": (body or ("Sent a file: " + (f.get("name") or "attachment")))[:160],
+            push.send(to, {"type": "msg", "title": nm, "body": (plain(body) or ("Sent a file: " + (f.get("name") or "attachment")))[:160],
                            "chat_id": c["id"], "url": f'/chat/{c["id"]}', "tag": f'chat-{c["id"]}'}, ttl=3600)
         except Exception:
             pass
@@ -647,6 +682,8 @@ def send(cid: int, b: MsgIn, u: dict = Depends(m.signed_in)):
         raise HTTPException(400, "Message is empty")
     if len(body) > 8000:
         raise HTTPException(400, "Message is too long")
+    import extras
+    extras.stop_typing(cid, u["id"])
     return {"message": _post(c, u, body, b.reply_to)}
 
 
@@ -707,6 +744,8 @@ def _writable_message(mid: int, u: dict) -> dict:
     c, mem, cut, can_post = _access(g["chat_id"], u)
     if not can_post:
         raise HTTPException(403, "You can no longer change messages in this chat")
+    if g["kind"]:
+        raise HTTPException(400, "This line is a record of what happened and cannot be changed")
     return g
 
 
@@ -717,6 +756,8 @@ def edit(mid: int, b: MsgIn, u: dict = Depends(m.signed_in)):
         raise HTTPException(403, "You can only edit your own messages")
     if not b.body.strip():
         raise HTTPException(400, "Message is empty")
+    if len(b.body.strip()) > 8000:
+        raise HTTPException(400, "Message is too long")
     x("UPDATE messages SET body=:b, edited=1 WHERE id=:i", b=b.body.strip(), i=mid)
     return {"ok": True}
 
@@ -728,7 +769,7 @@ def delete_msg(mid: int, u: dict = Depends(m.signed_in)):
         raise HTTPException(403, "You can only delete your own messages")
     if g["file_key"]:
         (FILES / g["file_key"]).unlink(missing_ok=True)
-    x("UPDATE messages SET deleted=1, body=NULL, file_key=NULL WHERE id=:i", i=mid)
+    x("UPDATE messages SET deleted=1, body=NULL, file_key=NULL, pinned_by=NULL WHERE id=:i", i=mid)
     if _sa(u) and g["user_id"] != u["id"]:
         audit(u["id"], "message_delete_by_sa", details=str(mid))
     return {"ok": True}
@@ -760,6 +801,15 @@ def mark_read(cid: int, u: dict = Depends(m.signed_in)):
 
 
 # ---------------------------------------------------------------- search + audit
+def name_chats(out: List[dict], u: dict) -> List[dict]:
+    names = {c["id"]: c for c in chat_list(u)["chats"]} if out else {}
+    for r in out:
+        c = names.get(r["chat_id"])
+        r["chat_name"] = c["name"] if c else ""
+        r["chat_kind"] = c["kind"] if c else ""
+    return out
+
+
 @router.get("/api/search")
 def search(term: str = "", u: dict = Depends(m.signed_in)):
     t = term.strip()
@@ -770,13 +820,7 @@ def search(term: str = "", u: dict = Depends(m.signed_in)):
                 WHERE g.deleted=0 AND (g.body LIKE :l OR g.file_name LIKE :l)
                 AND (cm.removed=0 OR g.id<=COALESCE(cm.read_upto,0))
                 ORDER BY g.id DESC LIMIT 40""", u=u["id"], l=like)
-    out = _shape(rows)
-    names = {c["id"]: c for c in chat_list(u)["chats"]}
-    for r in out:
-        c = names.get(r["chat_id"])
-        r["chat_name"] = c["name"] if c else ""
-        r["chat_kind"] = c["kind"] if c else ""
-    return {"messages": out}
+    return {"messages": name_chats(_shape(rows), u)}
 
 
 @router.get("/api/audit")

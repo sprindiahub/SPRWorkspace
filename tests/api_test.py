@@ -1,0 +1,438 @@
+"""End-to-end check of every server section. Run it only against a throwaway copy: it creates users and data.
+
+    ADMIN_PASSWORD=... python tests/api_test.py http://127.0.0.1:8050
+"""
+import io
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timedelta, timezone
+
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8050").rstrip("/")
+if not any(h in BASE for h in ("127.0.0.1", "localhost")):
+    sys.exit("Refusing to run: this test creates data, point it at a local copy")
+PW = os.environ["ADMIN_PASSWORD"]
+USER_PW = "Local-test-1234"
+ok, bad = 0, []
+
+
+def call(method, path, tok=None, body=None, files=None, raw=False):
+    h = {}
+    data = None
+    if tok:
+        h["Authorization"] = "Bearer " + tok
+    if files:
+        b = uuid.uuid4().hex
+        buf = io.BytesIO()
+        for k, v in (body or {}).items():
+            buf.write(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        for k, (fn, content, ct) in files.items():
+            buf.write(f'--{b}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\nContent-Type: {ct}\r\n\r\n'.encode() + content + b"\r\n")
+        buf.write(f"--{b}--\r\n".encode())
+        data = buf.getvalue()
+        h["Content-Type"] = "multipart/form-data; boundary=" + b
+    elif body is not None:
+        data = json.dumps(body).encode()
+        h["Content-Type"] = "application/json"
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, headers=h, method=method), timeout=30)
+        code, out = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        code, out = e.code, e.read()
+    if raw:
+        return code, out
+    try:
+        return code, json.loads(out)
+    except Exception:
+        return code, out
+
+
+def t(name, cond, info=""):
+    global ok
+    if cond:
+        ok += 1
+    else:
+        bad.append(name)
+        print("FAIL", name, str(info)[:260])
+
+
+def want(name, code, method, path, tok=None, body=None, **k):
+    c, o = call(method, path, tok, body, **k)
+    t(f"{name} [{method} {path.split('?')[0]}]", c == code, f"got {c}, wanted {code}: {o}")
+    return o if isinstance(o, dict) else {"_": o}
+
+
+def login(name, pw=USER_PW):
+    return want(f"login {name}", 200, "POST", "/api/auth/login", body={"username": name, "password": pw}).get("token")
+
+
+def iso(d):
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ------------------------------------------------------------ sign in and users
+want("wrong password refused", 401, "POST", "/api/auth/login", body={"username": "superadmin", "password": "nope"})
+want("no token refused", 401, "GET", "/api/auth/me")
+sa = login("superadmin", PW)
+SA = want("me", 200, "GET", "/api/auth/me", sa)
+SA = SA.get("user", SA)
+dep = {}
+for n in ("Accounts", "Production", "Information Technology"):
+    dep[n] = want("create department", 200, "POST", "/api/departments", sa, {"name": n, "description": n + " department"})
+want("duplicate department refused", 400, "POST", "/api/departments", sa, {"name": "Accounts"})
+deps = want("list departments", 200, "GET", "/api/departments", sa)
+deps = deps.get("departments", deps.get("_"))
+did = {d["name"]: d["id"] for d in deps}
+want("rename department", 200, "PUT", f"/api/departments/{did['Production']}", sa, {"name": "Production Floor"})
+
+people = {}
+for un, nm, ti, d in (("priya.r", "Priya Raman", "Accounts Manager", "Accounts"), ("arun.k", "Arun Kumar", "Shift Supervisor", "Production"),
+                      ("meera.s", "Meera Sundar", "Quality Lead", "Production"), ("dev.p", "Dev Patel", "Systems Engineer", "Information Technology"),
+                      ("gone.g", "Gita Gopal", "Trainee", "Accounts")):
+    r = want("create user", 200, "POST", "/api/users", sa, {"name": nm, "username": un, "password": USER_PW, "title": ti, "department_id": did[d], "email": un + "@example.test"})
+us = want("list users", 200, "GET", "/api/users", sa)
+us = us.get("users", us.get("_"))
+uid = {x["username"]: x["id"] for x in us}
+want("duplicate username refused", 400, "POST", "/api/users", sa, {"name": "X", "username": "priya.r", "password": USER_PW})
+want("short password refused", 400, "POST", "/api/users", sa, {"name": "X", "username": "short.pw", "password": "abc"})
+P, A, M, D, G = (login(n) for n in ("priya.r", "arun.k", "meera.s", "dev.p", "gone.g"))
+t("login ignores username case", call("POST", "/api/auth/login", body={"username": "Priya.R", "password": USER_PW})[0] == 200)
+want("user cannot create user", 403, "POST", "/api/users", P, {"name": "X", "username": "xx.yy", "password": USER_PW})
+want("user cannot create department", 403, "POST", "/api/departments", P, {"name": "Nope"})
+want("edit user", 200, "PUT", f"/api/users/{uid['gone.g']}", sa, {"name": "Gita Gopal", "username": "gone.g", "title": "Assistant", "department_id": did["Accounts"], "email": "g@example.test"})
+want("reset password", 200, "PUT", f"/api/users/{uid['gone.g']}/reset-password", sa, {"password": USER_PW + "x"})
+want("old password stops working", 401, "POST", "/api/auth/login", body={"username": "gone.g", "password": USER_PW})
+G = login("gone.g", USER_PW + "x")
+want("change own password wrong current", 400, "POST", "/api/auth/password", G, {"current": "bad", "new": USER_PW})
+want("change own password", 200, "POST", "/api/auth/password", G, {"current": USER_PW + "x", "new": USER_PW})
+G = login("gone.g")
+want("presence ping", 200, "POST", "/api/me/seen", P)
+
+# ------------------------------------------------------------ profile
+want("edit profile", 200, "PUT", "/api/auth/profile", P, {"name": "Priya Raman", "title": "Accounts Manager", "phone": "5550100"})
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005000201a5f645400000000049454e44ae426082")
+r = want("photo upload", 200, "POST", "/api/auth/photo", P, files={"file": ("p.png", PNG, "image/png")})
+ph = want("photo list", 200, "GET", "/api/people/photos", A)
+want("photo not an image refused", 400, "POST", "/api/auth/photo", P, files={"file": ("p.exe", b"MZ123", "application/octet-stream")})
+want("photo remove", 200, "DELETE", "/api/auth/photo", P)
+
+# ------------------------------------------------------------ teams and channels
+want("user cannot create team", 403, "POST", "/api/teams", P, {"name": "Nope"})
+r = want("create team", 200, "POST", "/api/teams", sa, {"name": "Plant Operations", "description": "Daily running of the plant", "department_id": did["Production"]})
+tid = (r.get("team") or r).get("id")
+want("add members", 200, "POST", f"/api/teams/{tid}/members", sa, {"user_ids": [uid["arun.k"], uid["meera.s"], uid["gone.g"]]})
+want("make owner", 200, "PUT", f"/api/teams/{tid}/members/{uid['arun.k']}", sa, {"user_ids": [], "role": "owner"})
+r = want("create channel", 200, "POST", f"/api/teams/{tid}/channels", sa, {"name": "Shift handover", "description": "Notes between shifts"})
+chan = (r.get("channel") or r.get("chat") or r).get("id")
+c, o = call("POST", f"/api/teams/{tid}/channels", sa, {"name": "Shift handover"})
+t("duplicate channel refused", c == 400, f"{c} {o}")
+want("user cannot create channel", 403, "POST", f"/api/teams/{tid}/channels", A, {"name": "Mine"})
+r = want("team detail", 200, "GET", f"/api/teams/{tid}", A)
+want("outsider cannot see team", 403, "GET", f"/api/teams/{tid}", P)
+want("team list", 200, "GET", "/api/teams", A)
+want("rename team", 200, "PUT", f"/api/teams/{tid}", sa, {"name": "Plant Operations", "description": "Running the plant", "department_id": did["Production"]})
+r = want("extra channel", 200, "POST", f"/api/teams/{tid}/channels", sa, {"name": "Temp"})
+tmp = (r.get("channel") or r.get("chat") or r).get("id")
+c, o = call("PUT", f"/api/chats/{tmp}/rename", sa, {"name": "Shift handover"})
+t("rename channel to a taken name refused", c == 400, f"{c} {o}")
+want("rename channel", 200, "PUT", f"/api/chats/{tmp}/rename", sa, {"name": "Temporary"})
+want("delete channel", 200, "DELETE", f"/api/chats/{tmp}", sa)
+
+# ------------------------------------------------------------ groups, direct chats, messages
+want("user cannot create group", 403, "POST", "/api/groups", P, {"name": "X", "member_ids": []})
+r = want("create group", 200, "POST", "/api/groups", sa, {"name": "Diwali planning", "member_ids": [uid["priya.r"], uid["arun.k"]]})
+grp = r.get("id") or (r.get("chat") or {}).get("id")
+want("group add", 200, "POST", f"/api/chats/{grp}/members", sa, {"user_ids": [uid["gone.g"]]})
+r = want("direct chat", 200, "POST", "/api/direct", P, {"user_id": uid["arun.k"]})
+dm = r.get("id") or (r.get("chat") or {}).get("id")
+r2 = want("direct chat is reused", 200, "POST", "/api/direct", A, {"user_id": uid["priya.r"]})
+t("one direct chat per pair", (r2.get("id") or (r2.get("chat") or {}).get("id")) == dm)
+want("direct with self refused", 400, "POST", "/api/direct", P, {"user_id": uid["priya.r"]})
+
+
+def say(tok, cid, body, **k):
+    return want("send", 200, "POST", f"/api/chats/{cid}/messages", tok, {"body": body, **k}).get("message", {})
+
+
+def unread(tok, cid):
+    cs = want("chat list", 200, "GET", "/api/chats", tok)
+    cs = cs.get("chats", cs.get("_"))
+    return next((c.get("unread") for c in cs if c["id"] == cid), None)
+
+
+m1 = say(P, dm, "Morning Arun, can you send the March packing numbers?")
+t("unread count for receiver", unread(A, dm) == 1, unread(A, dm))
+m2 = say(A, dm, "Sending them in ten minutes.", reply_to=m1.get("id"))
+t("reply keeps link", m2.get("reply_to") == m1.get("id") or bool(m2.get("reply")), m2)
+t("own send clears unread", unread(A, dm) == 0)
+want("mark read", 200, "POST", f"/api/chats/{dm}/read", P)
+want("outsider cannot read", 404, "GET", f"/api/chats/{dm}/messages", M)
+want("outsider cannot send", 404, "POST", f"/api/chats/{dm}/messages", M, {"body": "x"})
+want("empty message refused", 400, "POST", f"/api/chats/{dm}/messages", P, {"body": "   "})
+want("long message refused", 400, "POST", f"/api/chats/{dm}/messages", P, {"body": "x" * 8001})
+want("edit own", 200, "PUT", f"/api/messages/{m1['id']}", P, {"body": "Morning Arun, can you send the April packing numbers?"})
+want("edit too long refused", 400, "PUT", f"/api/messages/{m1['id']}", P, {"body": "x" * 8001})
+want("edit someone else's refused", 403, "PUT", f"/api/messages/{m1['id']}", A, {"body": "hack"})
+want("react", 200, "POST", f"/api/messages/{m1['id']}/react", A, {"kind": "like"})
+want("unknown reaction refused", 400, "POST", f"/api/messages/{m1['id']}/react", A, {"kind": "zzz"})
+m3 = say(P, dm, "This one will be deleted")
+want("delete someone else's refused", 403, "DELETE", f"/api/messages/{m3['id']}", A)
+want("delete own", 200, "DELETE", f"/api/messages/{m3['id']}", P)
+c, o = call("GET", f"/api/chats/{dm}/messages", A)
+d3 = next((x for x in o["messages"] if x["id"] == m3["id"]), None)
+t("deleted text is not sent", not d3 or "deleted" not in (d3.get("body") or "").lower() or d3.get("deleted"), d3)
+t("deleted body hidden", not d3 or "This one will" not in json.dumps(d3), d3)
+fm = want("file upload", 200, "POST", f"/api/chats/{dm}/files", A, {"body": "Packing numbers"}, files={"file": ("April packing.csv", b"line,qty\n1,420\n", "text/csv")}).get("message", {})
+c, o = call("GET", f"/api/messages/{fm.get('id')}/file?token=" + P, P, raw=True)
+t("file download", c == 200 and b"420" in o, (c, o[:80]))
+c, o = call("GET", f"/api/messages/{fm.get('id')}/file?token=" + M, M, raw=True)
+t("file blocked for outsider", c in (403, 404), c)
+for i in range(70):
+    call("POST", f"/api/chats/{chan}/messages", A if i % 2 else M, {"body": f"Line {i % 4 + 1} checked, {400 + i} cartons packed"})
+pg = want("paging", 200, "GET", f"/api/chats/{chan}/messages?limit=30", A)["messages"]
+older = want("older page", 200, "GET", f"/api/chats/{chan}/messages?limit=30&before={pg[0]['id']}", A)["messages"]
+t("pages do not overlap", len(pg) == 30 and len(older) == 30 and older[-1]["id"] < pg[0]["id"])
+say(A, chan, "@Meera.S please sign off line 3")
+n = want("notifications", 200, "GET", "/api/notifications", M)
+n = n.get("notifications", n.get("_"))
+t("mention notifies, any letter case", any("mentioned" in x["message"] for x in n), n[:2])
+want("mute", 200, "PUT", f"/api/chats/{chan}/mute", M, {"mode": 1})
+want("unmute", 200, "PUT", f"/api/chats/{chan}/mute", M, {"mode": 0})
+want("search", 200, "GET", "/api/search?term=cartons", A)
+r = want("search stays private", 200, "GET", "/api/search?term=packing", M)
+t("search leaks nothing", "April packing numbers" not in json.dumps(r), r)
+want("unread total", 200, "GET", "/api/chats/unread-count", M)
+want("status dnd", 200, "PUT", "/api/me/status", M, {"status": "dnd", "minutes": 30})
+want("status back", 200, "PUT", "/api/me/status", M, {"status": "available"})
+want("bad status refused", 400, "PUT", "/api/me/status", M, {"status": "zzz"})
+want("notify feed", 200, "GET", "/api/notify/feed", A)
+
+# removed people keep the history but nothing new
+say(P, grp, "Budget is fixed at last year's level")
+gm = say(G, grp, "I can handle the sweets order")
+want("remove from group", 200, "DELETE", f"/api/chats/{grp}/members/{uid['gone.g']}", sa)
+say(P, grp, "Secret after removal")
+r = want("removed person can still read", 200, "GET", f"/api/chats/{grp}/messages", G)
+t("removed person sees old messages", "sweets order" in json.dumps(r))
+t("removed person sees nothing new", "Secret after removal" not in json.dumps(r))
+t("removed flag", r["removed"] and not r["can_post"])
+want("removed cannot post", 403, "POST", f"/api/chats/{grp}/messages", G, {"body": "x"})
+want("removed cannot edit", 403, "PUT", f"/api/messages/{gm['id']}", G, {"body": "x"})
+want("removed cannot react", 403, "POST", f"/api/messages/{gm['id']}/react", G, {"kind": "like"})
+c, o = call("DELETE", f"/api/chats/{grp}/members/{uid['dev.p']}", sa)
+t("removing a non-member is refused", c == 404 or c == 400, f"{c} {o}")
+before = len(want("msgs", 200, "GET", f"/api/chats/{grp}/messages", P)["messages"])
+want("re-adding an existing member", 200, "POST", f"/api/chats/{grp}/members", sa, {"user_ids": [uid["arun.k"]]})
+after = len(want("msgs", 200, "GET", f"/api/chats/{grp}/messages", P)["messages"])
+t("no false 'added' line for an existing member", before == after, (before, after))
+call("POST", f"/api/chats/{grp}/read", P)
+want("add one more", 200, "POST", f"/api/chats/{grp}/members", sa, {"user_ids": [uid["meera.s"]]})
+t("system lines are not unread messages", unread(P, grp) == 0, unread(P, grp))
+ev = next(x for x in want("msgs", 200, "GET", f"/api/chats/{grp}/messages", P)["messages"] if x.get("kind"))
+c, _ = call("PUT", f"/api/messages/{ev['id']}", sa, {"body": "forged"})
+t("system lines cannot be edited", c in (400, 403, 404), c)
+c, _ = call("DELETE", f"/api/messages/{ev['id']}", sa)
+t("system lines cannot be deleted", c in (400, 403, 404), c)
+want("remove from team", 200, "DELETE", f"/api/teams/{tid}/members/{uid['gone.g']}", sa)
+want("removed from team cannot post", 403, "POST", f"/api/chats/{chan}/messages", G, {"body": "x"})
+want("audit for super admin", 200, "GET", "/api/audit", sa)
+want("audit hidden from users", 403, "GET", "/api/audit", P)
+
+# ------------------------------------------------------------ tasks
+today = (datetime.utcnow() + timedelta(minutes=330)).strftime("%Y-%m-%d")
+past = (datetime.utcnow() - timedelta(days=3)).strftime("%Y-%m-%d")
+r = want("create task", 200, "POST", "/api/tasks", P, {"title": "Close April books", "description": "All ledgers", "due_date": today, "priority": "High", "assigned_employees": [uid["arun.k"]]})
+tk = r.get("taskId")
+want("bad priority refused", 400, "POST", "/api/tasks", P, {"title": "x", "priority": "Zzz"})
+want("bad date refused", 400, "POST", "/api/tasks", P, {"title": "x", "due_date": "01/02/2027"})
+want("impossible date refused", 400, "POST", "/api/tasks", P, {"title": "x", "due_date": "2027-13-45"})
+r = want("late task", 200, "POST", "/api/tasks", P, {"title": "Vendor reconciliation", "due_date": past, "priority": "Urgent"})
+late = r.get("taskId")
+c, o = call("POST", f"/api/tasks/{tk}/participants", P, {"user_id": uid["meera.s"]})
+t("add participant", c == 200, f"{c} {o}")
+want("task detail", 200, "GET", f"/api/tasks/{tk}", M)
+c, _ = call("GET", f"/api/tasks/{tk}", D)
+t("task hidden from others", c in (403, 404), c)
+r = want("note", 200, "POST", f"/api/tasks/{tk}/notes", M, {"note_text": "Packing ledger done"})
+nid = r.get("id") or (r.get("note") or {}).get("id")
+if nid:
+    want("edit note", 200, "PUT", f"/api/tasks/notes/{nid}", M, {"note_text": "Packing ledger finished"})
+    c, _ = call("PUT", f"/api/tasks/notes/{nid}", A, {"note_text": "x"})
+    t("note of another person locked", c == 403, c)
+want("edit task", 200, "PUT", f"/api/tasks/{tk}", P, {"title": "Close April books", "due_date": today, "priority": "Urgent"})
+want("participant can edit a shared task", 200, "PUT", f"/api/tasks/{tk}", M, {"title": "Close April books", "due_date": today, "priority": "Urgent"})
+want("remove participant", 200, "DELETE", f"/api/tasks/{tk}/participants/{uid['meera.s']}", P)
+st = want("stats", 200, "GET", "/api/tasks/stats", P)
+t("stats count due today and overdue", "overdue" in json.dumps(st), st)
+want("list", 200, "GET", "/api/tasks", P)
+want("close", 200, "PUT", f"/api/tasks/{late}/close", P)
+want("reopen", 200, "PUT", f"/api/tasks/{late}/reopen", P)
+want("close again", 200, "PUT", f"/api/tasks/{late}/close", P)
+want("archive is for the super admin", 403, "PUT", f"/api/tasks/{late}/archive", P)
+want("archive", 200, "PUT", f"/api/tasks/{late}/archive", sa)
+n = want("task notice", 200, "GET", "/api/notifications", A)
+n = n.get("notifications", n.get("_"))
+t("participant told about the task", any(x.get("task_id") == tk for x in n), n[:2])
+want("read one", 200, "PUT", f"/api/notifications/{n[0]['id']}/read", A)
+want("read all", 200, "PUT", "/api/notifications/read-all", A)
+r = want("unread zero", 200, "GET", "/api/notifications/unread-count", A)
+t("read all clears", 0 in r.values(), r)
+
+# ------------------------------------------------------------ meetings
+now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+body = {"title": "Monthly review", "description": "Numbers and plan", "start_at": iso(now + timedelta(hours=3)), "end_at": iso(now + timedelta(hours=4)), "attendee_ids": [uid["arun.k"], uid["meera.s"]]}
+r = want("create meeting", 200, "POST", "/api/meetings", P, body)["meeting"]
+mid = r["id"]
+t("meeting time kept exactly", r["start_at"].startswith(body["start_at"][:19]), (r["start_at"], body["start_at"]))
+want("end before start refused", 400, "POST", "/api/meetings", P, {**body, "end_at": iso(now)})
+want("respond", 200, "POST", f"/api/meetings/{mid}/respond", A, {"response": "accepted"})
+r = want("edit without moving", 200, "PUT", f"/api/meetings/{mid}", P, {**body, "title": "Monthly review (April)"})
+dt = want("detail", 200, "GET", f"/api/meetings/{mid}", A)
+t("reply kept when time did not move", "accepted" in json.dumps(dt), dt)
+c, _ = call("GET", f"/api/meetings/{mid}", D)
+t("meeting hidden from others", c in (403, 404), c)
+want("attendee cannot edit", 403, "PUT", f"/api/meetings/{mid}", A, body)
+c, o = call("GET", f"/api/meetings/{mid}/ics", A, raw=True)
+t("calendar file", c == 200 and b"BEGIN:VCALENDAR" in o, c)
+r = want("weekly meeting", 200, "POST", "/api/meetings", P, {**body, "title": "Weekly standup", "recurrence": "weekly", "chat_id": grp, "repeat_until": iso(now + timedelta(days=30))})
+wk = r["meeting"]["id"]
+ms = want("calendar", 200, "GET", f"/api/meetings?from={iso(now - timedelta(days=1))}&to={iso(now + timedelta(days=28))}", A)["meetings"]
+t("weekly repeats", sum(x["id"] == wk for x in ms) == 4, sum(x["id"] == wk for x in ms))
+want("cancel", 200, "DELETE", f"/api/meetings/{wk}", P)
+want("people search", 200, "GET", "/api/people?q=mee", P)
+
+# ------------------------------------------------------------ calls
+r = want("call someone", 200, "POST", "/api/meetings/instant", P, {"chat_id": dm, "audio": True})["meeting"]
+cl = r["id"]
+f = want("ring shows for the other person", 200, "GET", "/api/notify/feed", A)
+t("ringing now", cl in json.dumps(f.get("ringing", [])) if isinstance(f.get("ringing"), str) else str(cl) in json.dumps([f.get("ringing"), f.get("calls")]), f)
+want("caller joins", 200, "POST", f"/api/meetings/{cl}/join", P)
+want("callee joins", 200, "POST", f"/api/meetings/{cl}/join", A)
+r = want("poll", 200, "GET", f"/api/meetings/{cl}/poll", A)
+t("both in the call", len(r["participants"]) == 2, r["participants"])
+want("signal", 200, "POST", f"/api/meetings/{cl}/signal", P, {"to": uid["arun.k"], "kind": "offer", "payload": "{}"})
+t("signal arrives", want("poll", 200, "GET", f"/api/meetings/{cl}/poll", A)["signals"])
+want("in-call chat", 200, "POST", f"/api/meetings/{cl}/messages", P, {"body": "hello"})
+want("add a person", 200, "POST", f"/api/meetings/{cl}/invite", P, {"user_ids": [uid["dev.p"]]})
+want("added person can join", 200, "POST", f"/api/meetings/{cl}/join", D)
+want("record flag", 200, "POST", f"/api/meetings/{cl}/recording", P, {"on": True})
+c, o = call("POST", f"/api/meetings/{cl}/recordings", P, {"seconds": 5}, files={"file": ("r.webm", b"\x1aE\xdf\xa3" + b"0" * 2000, "video/webm")})
+t("recording upload", c == 200, f"{c} {o}")
+rid = (o.get("recording") or o).get("id") if isinstance(o, dict) else None
+time.sleep(2)
+for z in (D, A, P):
+    want("leave", 200, "POST", f"/api/meetings/{cl}/leave", z)
+r = want("call history", 200, "GET", "/api/calls", P)
+me = next((x for x in r.get("calls", []) if x["id"] == cl), {})
+t("history: outgoing with a length", me.get("direction") == "outgoing" and me.get("seconds", 0) >= 1, me)
+r = want("call history callee", 200, "GET", "/api/calls", A)
+me = next((x for x in r.get("calls", []) if x["id"] == cl), {})
+t("history: incoming", me.get("direction") == "incoming", me)
+want("call status", 200, "GET", f"/api/meetings/status?ids={cl}", P)
+if rid:
+    c, o = call("GET", f"/api/recordings/{rid}/file?token=" + A, A, raw=True)
+    t("recording plays for people in the call", c in (200, 206), c)
+    want("recording delete", 200, "DELETE", f"/api/recordings/{rid}", P)
+last = want("msgs", 200, "GET", f"/api/chats/{dm}/messages", P)["messages"][-1]
+t("chat says how long the call was", "Call ended" in (last.get("body") or ""), last.get("body"))
+
+# nobody answers: caller joins alone and hangs up
+cl = want("call 2", 200, "POST", "/api/meetings/instant", P, {"chat_id": dm})["meeting"]["id"]
+want("caller joins", 200, "POST", f"/api/meetings/{cl}/join", P)
+want("caller gives up", 200, "POST", f"/api/meetings/{cl}/leave", P)
+last = want("msgs", 200, "GET", f"/api/chats/{dm}/messages", P)["messages"][-1]
+t("unanswered call says so in the chat", "missed" in (last.get("body") or "").lower() or "no answer" in (last.get("body") or "").lower(), last.get("body"))
+me = next((x for x in want("calls", 200, "GET", "/api/calls", A).get("calls", []) if x["id"] == cl), {})
+t("unanswered call is missed in history", me.get("direction") == "missed", me)
+f = want("feed", 200, "GET", "/api/notify/feed", A)
+t("ring stops after the caller gives up", str(cl) not in json.dumps(f.get("ringing", [])), f.get("ringing"))
+
+# declined
+cl = want("call 3", 200, "POST", "/api/meetings/instant", P, {"chat_id": dm})["meeting"]["id"]
+want("caller joins", 200, "POST", f"/api/meetings/{cl}/join", P)
+want("callee declines", 200, "POST", f"/api/meetings/{cl}/decline", A)
+r = want("caller learns of the decline", 200, "GET", f"/api/meetings/{cl}/poll", P)
+t("poll reports the decline", uid["arun.k"] in (r.get("declined") or []), r)
+want("caller leaves", 200, "POST", f"/api/meetings/{cl}/leave", P)
+me = next((x for x in want("calls", 200, "GET", "/api/calls", A).get("calls", []) if x["id"] == cl), {})
+t("declined call is labelled", me.get("direction") == "declined", me)
+ms = want("calendar", 200, "GET", f"/api/meetings?from={iso(now - timedelta(days=1))}&to={iso(now + timedelta(days=7))}", P)["meetings"]
+t("calls stay out of the calendar", not any(x["id"] == cl for x in ms))
+
+# ------------------------------------------------------------ pins, saved, forward, polls, typing, later
+m1 = say(P, dm, "pin and save me")
+m1 = m1["id"] if isinstance(m1, dict) else m1
+want("pin chat", 200, "PUT", f"/api/chats/{dm}/pin", P, {"on": True})
+cl_ = next(x for x in want("chats", 200, "GET", "/api/chats", P)["chats"] if x["id"] == dm)
+t("chat shows as pinned", cl_["pinned"] == 1, cl_)
+t("other person's list is untouched", next(x for x in want("chats", 200, "GET", "/api/chats", A)["chats"] if x["id"] == dm)["pinned"] == 0)
+want("pin message", 200, "PUT", f"/api/messages/{m1}/pin", A, {"on": True})
+t("pinned list", [x["id"] for x in want("pins", 200, "GET", f"/api/chats/{dm}/pins", P)["messages"]] == [m1])
+want("save message", 200, "PUT", f"/api/messages/{m1}/save", P, {"on": True})
+want("save twice", 200, "PUT", f"/api/messages/{m1}/save", P, {"on": True})
+sv = want("saved", 200, "GET", "/api/saved", P)["messages"]
+t("saved once, with chat name", len(sv) == 1 and sv[0]["chat_name"], sv)
+t("saved list is private", want("saved", 200, "GET", "/api/saved", A)["messages"] == [])
+want("stranger cannot pin", 404, "PUT", f"/api/messages/{m1}/pin", sa, {"on": True})
+want("stranger cannot save", 404, "PUT", f"/api/messages/{m1}/save", sa, {"on": True})
+want("stranger cannot forward", 404, "POST", f"/api/messages/{m1}/forward", sa, {"user_ids": [uid["arun.k"]]})
+want("stranger cannot see pins", 404, "GET", f"/api/chats/{dm}/pins", sa)
+want("forward nowhere", 400, "POST", f"/api/messages/{m1}/forward", P, {})
+want("forward to unknown chat", 404, "POST", f"/api/messages/{m1}/forward", P, {"chat_ids": [99999]})
+want("forward", 200, "POST", f"/api/messages/{m1}/forward", A, {"user_ids": [SA["id"]], "note": "see this"})
+sd = want("direct", 200, "POST", "/api/direct", A, {"user_id": SA["id"]})["id"]
+fw = want("forwarded", 200, "GET", f"/api/chats/{sd}/messages", sa)["messages"][-2:]
+t("forward keeps author and adds note", fw[0]["forwarded"] and fw[0]["body"] == "pin and save me" and fw[1]["body"] == "see this", fw)
+want("poll one option", 400, "POST", f"/api/chats/{dm}/polls", P, {"question": "Lunch?", "options": ["a"]})
+want("poll same options", 400, "POST", f"/api/chats/{dm}/polls", P, {"question": "Lunch?", "options": ["a", "A"]})
+pl = want("poll", 200, "POST", f"/api/chats/{dm}/polls", P, {"question": "Lunch?", "options": ["Dosa", "Rice"]})["message"]["id"]
+want("vote", 200, "POST", f"/api/messages/{pl}/vote", A, {"option": 0})
+want("vote moves", 200, "POST", f"/api/messages/{pl}/vote", A, {"option": 1})
+want("vote unknown", 400, "POST", f"/api/messages/{pl}/vote", A, {"option": 7})
+want("stranger vote", 404, "POST", f"/api/messages/{pl}/vote", sa, {"option": 0})
+po = next(x for x in want("messages", 200, "GET", f"/api/chats/{dm}/messages", P)["messages"] if x["id"] == pl)["poll"]
+t("one vote, on the second option", [len(o["votes"]) for o in po["options"]] == [0, 1], po)
+want("only the author closes", 403, "POST", f"/api/messages/{pl}/close-poll", A)
+want("close", 200, "POST", f"/api/messages/{pl}/close-poll", P)
+want("no votes after closing", 400, "POST", f"/api/messages/{pl}/vote", A, {"option": 0})
+want("typing", 200, "POST", f"/api/chats/{dm}/typing", A)
+r = want("messages", 200, "GET", f"/api/chats/{dm}/messages", P)
+t("other side sees typing", len(r["typing"]) == 1, r["typing"])
+t("own typing is hidden", want("messages", 200, "GET", f"/api/chats/{dm}/messages", A)["typing"] == [])
+want("read", 200, "POST", f"/api/chats/{dm}/read", A)
+r = want("messages", 200, "GET", f"/api/chats/{dm}/messages", P)
+t("seen up to the last message", r["seen"][0]["last_read_id"] >= pl, r["seen"])
+want("later in the past", 400, "POST", f"/api/chats/{dm}/later", P, {"body": "x", "send_at": "2020-01-01T00:00:00Z"})
+want("later stranger", 404, "POST", f"/api/chats/{dm}/later", sa, {"body": "x", "send_at": iso(datetime.now(timezone.utc) + timedelta(hours=1))})
+l1 = want("later", 200, "POST", f"/api/chats/{dm}/later", P, {"body": "cancel me", "send_at": iso(datetime.now(timezone.utc) + timedelta(hours=1))})["id"]
+want("later not cancellable by others", 404, "DELETE", f"/api/later/{l1}", A)
+want("later cancel", 200, "DELETE", f"/api/later/{l1}", P)
+want("later soon", 200, "POST", f"/api/chats/{dm}/later", P, {"body": "sent by the clock", "send_at": iso(datetime.now(timezone.utc) + timedelta(seconds=1))})
+
+time.sleep(8)
+t("scheduled message arrives", want("messages", 200, "GET", f"/api/chats/{dm}/messages", A)["messages"][-1]["body"] == "sent by the clock")
+t("queue is empty", want("later list", 200, "GET", f"/api/chats/{dm}/later", P)["items"] == [])
+want("status message", 200, "PUT", "/api/me/status-message", A, {"text": "  On   site today "})
+t("status message shows in chat", want("info", 200, "GET", f"/api/chats/{dm}", P)["other"]["status_msg"] == "On site today")
+want("status message too long", 400, "PUT", "/api/me/status-message", A, {"text": "x" * 141})
+
+# ------------------------------------------------------------ push, app info, deactivate
+want("push key", 200, "GET", "/api/push/key", P)
+want("post formatted text", 200, "POST", f"/api/chats/{dm}/messages", P, {"body": "**Ship** the _blue_ lot, file_name_v2 stays"})
+t("preview drops bold and italic marks", any("Ship the blue lot, file_name_v2 stays" in json.dumps(v) for v in [want("chat list", 200, "GET", "/api/chats", P)]))
+want("app info", 200, "GET", "/api/app-info")
+c, _ = call("GET", "/updates/../db.py", raw=True)
+t("update path cannot escape", c in (400, 404) or b"import" not in _, c)
+c, o = call("DELETE", f"/api/users/{uid['gone.g']}", sa)
+t("deactivate or delete user", c == 200, f"{c} {o}")
+c, _ = call("GET", "/api/auth/me", G)
+t("removed user is signed out", c in (401, 403), c)
+c, _ = call("DELETE", f"/api/users/{SA['id']}", sa)
+t("super admin cannot delete self", c in (400, 403), c)
+
+print(f"\n{ok} passed, {len(bad)} failed")
+sys.exit(bool(bad))

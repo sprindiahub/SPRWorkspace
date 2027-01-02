@@ -4,7 +4,7 @@ import { api, fmtDur, PersonHit, qs, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, isOnline, toast } from '../ui'
 
-type CallRow = { id: number; direction: 'outgoing' | 'incoming' | 'missed'; title: string; start_at: string; seconds: number; live: boolean; chat_id: number | null; people: (PersonHit & { photo?: string | null })[]; count: number }
+type CallRow = { id: number; direction: 'outgoing' | 'incoming' | 'missed' | 'declined'; answered?: boolean; title: string; start_at: string; seconds: number; live: boolean; chat_id: number | null; people: (PersonHit & { photo?: string | null })[]; count: number }
 type Filter = 'all' | 'missed' | 'incoming' | 'outgoing'
 const SD_KEY = 'spr_speeddial'
 
@@ -26,7 +26,7 @@ export default function CallsPage({ me }: { me: User }) {
     } catch (e: any) { toast(e.message) }
   }
   const saveSd = (a: PersonHit[]) => { setSd(a); localStorage.setItem(SD_KEY, JSON.stringify(a)) }
-  const shown = rows.filter(r => f === 'all' || r.direction === f)
+  const shown = rows.filter(r => f === 'all' || r.direction === f || (f === 'incoming' && r.direction === 'declined'))
   const day = (s: string) => { const d = new Date(s), n = new Date(), y = new Date(); y.setDate(n.getDate() - 1); const same = (a: Date, b: Date) => a.toDateString() === b.toDateString()
     return (same(d, n) ? 'Today' : same(d, y) ? 'Yesterday' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })) + ', ' + d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }) }
   const label = (r: CallRow) => r.people.length ? r.people.map(p => p.name).join(', ') + (r.count > r.people.length ? ` +${r.count - r.people.length}` : '') : r.title
@@ -35,11 +35,11 @@ export default function CallsPage({ me }: { me: User }) {
       <h2>Calls</h2>
       <div className="calls-dial"><input type="search" placeholder="Type a name" value={t} onChange={e => setT(e.target.value)} />
         <button className="btn" disabled={!hits.length} onClick={() => call(hits[0])}><Icon n="phone" size={16} /> Call</button></div>
-      {hits.length > 0 && <div className="calls-hits">{hits.map(p => <div key={p.id} className="prow pick"><Ava p={p} size={32} online={isOnline(p.last_seen || null)} /><span><b>{p.name}</b><small>{[p.title, p.department].filter(Boolean).join(' · ') || p.email}</small></span>
+      {hits.length > 0 && <div className="calls-hits">{hits.map(p => <div key={p.id} className="prow pick"><Ava p={p} size={32} online={isOnline(p.last_seen || null)} /><span><b>{p.name}</b><small>{[p.title, p.department].filter(Boolean).join(', ') || p.email}</small></span>
         <button className="icon-btn" aria-label="Audio call" title="Audio call" onClick={() => call(p, true)}><Icon n="phone" size={17} /></button>
         <button className="icon-btn" aria-label="Video call" title="Video call" onClick={() => call(p)}><Icon n="video" size={17} /></button></div>)}</div>}
       <span className="grow" />
-      <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.7 }}><div><Icon n="phone" size={13} /> Calls ring on the desktop app and the phone.</div><div><Icon n="mic" size={13} /> PC Mic and Speakers (default)</div></div>
+      <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.7 }}><div><Icon n="phone" size={13} /> Calls ring on the desktop app and the phone.</div></div>
     </aside>
     <section className="calls-m">
       <h2>History</h2>
@@ -47,10 +47,10 @@ export default function CallsPage({ me }: { me: User }) {
       <div className="calls-list">
         {!shown.length && <div className="sd-empty">{rows.length ? 'No calls in this view.' : 'No calls yet. Type a name to make your first call.'}</div>}
         {shown.map(r => { const p = r.people[0]
-          return <div key={r.id} className="crow" role="button" tabIndex={0} onClick={() => r.chat_id ? nav('/chat/' + r.chat_id) : undefined}>
+          return <div key={r.id} className="crow" role="button" tabIndex={0} onClick={() => r.chat_id ? nav('/chat/' + r.chat_id) : undefined} onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget && r.chat_id) nav('/chat/' + r.chat_id) }}>
             {p ? <Ava p={p} size={40} /> : <span className="ava gbadge" style={{ width: 40, height: 40 }}><Icon n="phone" size={18} /></span>}
-            <span className="ci"><b>{label(r)}</b><small className={r.direction === 'missed' ? 'missed' : ''}><Icon n="phone" size={12} style={r.direction === 'incoming' ? { transform: 'scaleX(-1)' } : undefined} /> {r.direction === 'missed' ? 'Missed incoming' : r.direction === 'incoming' ? 'Incoming' : 'Outgoing'}{r.live && ' · In progress'}</small></span>
-            <span className="cd">{day(r.start_at)}<br />{r.seconds ? fmtDur(r.seconds) : r.direction === 'missed' ? '—' : 'Not answered'}</span>
+            <span className="ci"><b>{label(r)}</b><small className={r.direction === 'missed' ? 'missed' : ''}><Icon n="phone" size={12} style={r.direction === 'incoming' ? { transform: 'scaleX(-1)' } : undefined} /> {r.live ? 'In progress' : r.direction === 'missed' ? 'Missed' : r.direction === 'declined' ? 'You declined' : r.direction === 'incoming' ? 'Incoming' : 'Outgoing'}</small></span>
+            <span className="cd">{day(r.start_at)}<br />{r.seconds ? fmtDur(r.seconds) : r.direction === 'outgoing' && !r.live ? 'Not answered' : ''}</span>
             {p && <span className="ca"><button className="icon-btn" aria-label="Call back" title="Call back" onClick={e => { e.stopPropagation(); call(p) }}><Icon n="phone" size={17} /></button></span>}
           </div> })}
       </div>

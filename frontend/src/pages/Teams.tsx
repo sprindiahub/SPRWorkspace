@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, Dept, isSA, Team, TeamDetail, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, Err, isOnline, Modal, toast } from '../ui'
@@ -56,12 +56,12 @@ function TeamPanel({ teamId, me, onChanged, onOpen, onGone }: { teamId: number; 
     </div>
     <div className="card">
       <h2>Members ({t.members.length})</h2>
-      {t.members.map(m => <div key={m.id} className="prow"><Ava p={m as any} size={36} online={isOnline((m as any).last_seen)} /><span><b>{m.name}{m.id === me.id && ' (you)'}</b><small>{m.title || 'User'}{m.email ? ' · ' + m.email : ''}</small></span>
+      {t.members.map(m => <div key={m.id} className="prow"><Ava p={m as any} size={36} online={isOnline((m as any).last_seen)} /><span><b>{m.name}{m.id === me.id && ' (you)'}</b><small>{m.title || 'User'}{m.email ? ', ' + m.email : ''}</small></span>
         <span className={'badge ' + (m.role === 'owner' ? 'warn' : 'mute')} style={{ marginLeft: 'auto' }}>{m.role === 'owner' ? 'Owner' : 'Member'}</span>
         {sa && <button className="icon-btn" title={m.role === 'owner' ? 'Make member' : 'Make owner'} aria-label="Change role" onClick={() => run(api.put(`/teams/${teamId}/members/${m.id}`, { role: m.role === 'owner' ? 'member' : 'owner' }), 'Role updated')}><Icon n="shield" size={17} /></button>}
         {t.can_manage && <button className="icon-btn" title="Remove from team" aria-label={'Remove ' + m.name} onClick={() => confirm(`Remove ${m.name} from ${t.name}? They keep read-only access to past messages.`) && run(api.del(`/teams/${teamId}/members/${m.id}`), 'Member removed')}><Icon n="x" size={17} /></button>}</div>)}
       {t.can_manage && <div className="row" style={{ marginTop: 10 }}>
-        <select value={add} onChange={e => setAdd(e.target.value)} style={{ flex: 1 }}><option value="">Add a person…</option>{people.filter(p => !ids.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.name}{p.title ? ' · ' + p.title : ''}</option>)}</select>
+        <select value={add} onChange={e => setAdd(e.target.value)} style={{ flex: 1 }}><option value="">Add a person…</option>{people.filter(p => !ids.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.name}{p.title ? ', ' + p.title : ''}</option>)}</select>
         <button className="btn sm" disabled={!add} onClick={() => run(api.post(`/teams/${teamId}/members`, { user_ids: [+add], role: 'member' }), 'Member added').then(() => setAdd(''))}><Icon n="plus" size={15} /> Add</button></div>}
     </div>
   </div>
@@ -73,7 +73,10 @@ export default function TeamsPage({ me }: { me: User }) {
   const load = useCallback(() => api.get<{ teams: Team[] }>('/teams').then(r => setTeams(r.teams)).catch(() => {}), [])
   useEffect(() => { load(); api.get<{ departments: Dept[] }>('/departments').then(r => setDepts(r.departments)).catch(() => {}); const t = setInterval(() => { if (!document.hidden) load() }, 6000); window.addEventListener('chats-changed', load); return () => { clearInterval(t); window.removeEventListener('chats-changed', load) } }, [load])
   useEffect(() => { document.body.classList.toggle('in-thread', !!id || teamSel !== null); return () => document.body.classList.remove('in-thread') }, [id, teamSel])
-  useEffect(() => { const c = new URLSearchParams(location.search).get('chat'); if (c) nav('/teams/' + c, { replace: true }) }, [])
+  const loc = useLocation()
+  useEffect(() => { const q = new URLSearchParams(loc.search), c = q.get('chat'); if (c) { setTeamSel(null); nav('/teams/' + c + (q.get('m') ? '?m=' + q.get('m') : ''), { replace: true }) } }, [loc.search])
+  const holder = id ? teams.find(t => t.channels.some(c => String(c.id) === id))?.id : undefined
+  useEffect(() => { if (holder) setOpen(o => o.includes(holder) ? o : [...o, holder]) }, [holder, id])
   const toggle = (tid: number) => setOpen(o => o.includes(tid) ? o.filter(x => x !== tid) : [...o, tid])
   const shown = teams.filter(t => !term || t.name.toLowerCase().includes(term.toLowerCase()) || t.channels.some(c => c.name.toLowerCase().includes(term.toLowerCase())))
   const groups: [string, Team[]][] = [...depts.map(d => [d.name, shown.filter(t => t.department_id === d.id)] as [string, Team[]]), ['Other teams', shown.filter(t => !depts.some(d => d.id === t.department_id))]].filter(([, l]) => l.length) as [string, Team[]][]
@@ -88,7 +91,7 @@ export default function TeamsPage({ me }: { me: User }) {
           return <div key={t.id}>
             <div className={'lrow team' + (teamSel === t.id ? ' sel' : '')}>
               <button className="icon-btn" aria-label="Expand" onClick={() => toggle(t.id)}><Icon n={isOpen ? 'chevdown' : 'chevron'} size={16} /></button>
-              <button className="tname" onClick={() => { setTeamSel(t.id); nav('/teams'); if (!isOpen) toggle(t.id) }}><GroupBadge icon="building" size={34} /><span className="lt"><b>{t.name}</b><span className="snip">{t.members} members{t.my_role === 'owner' ? ' · Owner' : ''}</span></span></button>
+              <button className="tname" onClick={() => { setTeamSel(t.id); nav('/teams'); if (!isOpen) toggle(t.id) }}><GroupBadge icon="building" size={34} /><span className="lt"><b>{t.name}</b><span className="snip">{t.members === 1 ? '1 member' : `${t.members} members`}{t.my_role === 'owner' ? ', you own this team' : ''}</span></span></button>
               {!isOpen && unread > 0 && <em className="ubadge">{unread}</em>}</div>
             {isOpen && t.channels.filter(c => !term || c.name.toLowerCase().includes(term.toLowerCase()) || t.name.toLowerCase().includes(term.toLowerCase())).map(c =>
               <button key={c.id} className={'lrow chan' + (String(c.id) === id ? ' sel' : '') + (c.unread ? ' unread' : '')} onClick={() => { setTeamSel(null); nav('/teams/' + c.id) }}>

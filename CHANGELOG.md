@@ -1,5 +1,19 @@
 ﻿# Changelog
 
+## Web 3.0 - Quick search, pinned and saved messages, polls, send later, and a full bug pass
+New
+- Quick search (Ctrl K) for people, chats, messages and pages, with call buttons; keyboard shortcuts window; Alt+1 to 6 switches section.
+- Chat: pin a chat, pin a message for everyone, save messages, forward, polls, send later, "is typing", seen receipts, bold and italic, arrow-up edits the last message, jump to a quoted or found message. Server side in new `backend/extras.py`.
+- Status message, shown under the name in chats (`PUT /api/me/status-message`).
+- Calls: M and V switch microphone and camera; "Declined" and "No answer" show to the caller and then return to the chat.
+Fixed
+- Calls: history direction and answered state, call-ended wording, calls no longer appear in the calendar, UTC meeting times, unreadable initials on the calling screen, gap in the three-person layout.
+- Chat: call lines no longer count as unread or show "You:", edit limit, duplicate channel names, adding and removing group members, notification links, previews show text without bold and italic marks.
+- Sign-in ignores capitals in the username and pauses after 10 wrong tries; usernames are unique; due dates are checked.
+- Layout: dialog buttons, toasts covering the message box, mixed fonts on buttons, phone layouts. Hover and motion added across the app, and turned off for people who prefer reduced motion.
+Database: new columns on `users`, `chat_members`, `messages`; new tables `saved_messages`, `poll_votes`, `later_messages` (added on start).
+Tests: `python tests/run.py` runs 285 API checks on a temporary database.
+
 ## Web 2.9 - Teams-style Calendar, Calls and profile menu
 - Calendar rebuilt like Teams: mini-month with the current week highlighted, My calendars, Today / prev / next, Day / Work week / Week views, hourly time grid with half-hour lines, current-time line, overlapping events side by side, double-click a slot to create an event, Meet now and New (with menu).
 - New event window: title, attendees, date and time, repeat, share in a chat, meeting link, details, and a Scheduler day panel showing busy blocks and the chosen slot.

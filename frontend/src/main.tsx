@@ -3,7 +3,8 @@ import ReactDOM from 'react-dom/client'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, auth, isSA, roleLabel, User } from './api'
 import { Icon } from './icons'
-import { Ava, Err, Toaster, setPhotos, toast } from './ui'
+import { Ava, Err, Toaster, setPhotos, toast, useEscape } from './ui'
+import Command, { Shortcuts } from './Command'
 import Profile from './pages/Profile'
 import Dashboard from './pages/Dashboard'
 import Workspace from './pages/Workspace'
@@ -53,8 +54,9 @@ function TasksBar() {
   return <div className="chiprow" style={{ padding: '14px 32px 0' }}>{items.map(([to, l]) => <NavLink key={to} to={to} className={({ isActive }) => 'fchip' + (isActive ? ' on' : '')}>{l}</NavLink>)}</div>
 }
 
-function ProfileMenu({ user, status, onStatus, onProfile, onPrefs, onOut, onClose }: { user: User; status: string; onStatus: (s: string) => void; onProfile: () => void; onPrefs: () => void; onOut: () => void; onClose: () => void }) {
+function ProfileMenu({ user, note, status, onStatus, onProfile, onPrefs, onOut, onClose }: { user: User; note: string; status: string; onStatus: (s: string) => void; onProfile: () => void; onPrefs: () => void; onOut: () => void; onClose: () => void }) {
   const [open, setOpen] = useState(false)
+  useEscape(onClose)
   const set = (k: string, minutes: number | null = null) => api.put('/me/status', { status: k, minutes: k === 'available' ? null : minutes }).then(() => onStatus(k)).catch(() => {})
   const cur = STATUSES.find(x => x.k === status) || STATUSES[0]
   return <><div className="pmenu-bg" onClick={onClose} /><div className="pmenu" role="menu">
@@ -62,14 +64,15 @@ function ProfileMenu({ user, status, onStatus, onProfile, onPrefs, onOut, onClos
     <div className="pmenu-me">
       <button className="pmenu-ava" aria-label="Change or add profile picture" title="Change or add profile picture" onClick={() => { onClose(); onProfile() }}><Ava p={user} size={84} /><i><Icon n="edit" size={22} /></i></button>
       <b>{user.name}</b><small>{user.email || user.username}</small>
-      <button className="pmenu-top" style={{ padding: 0 }} onClick={() => { onClose(); onProfile() }}><span style={{ color: 'var(--maroon2)', fontSize: 13 }}>View account</span></button>
+      <button className="pmenu-link" onClick={() => { onClose(); onProfile() }}>View account</button>
     </div>
-    <button className="pmenu-row" onClick={() => setOpen(!open)}><i className="pf-dot" style={{ background: cur.color }} /><span className="grow">{cur.label}</span><Icon n="chevdown" size={14} style={{ transform: open ? 'rotate(180deg)' : undefined }} /></button>
+    {note && <button className="pmenu-note" title="Change status message" onClick={() => { onClose(); onPrefs() }}>{note}</button>}
+    <button className="pmenu-row" aria-expanded={open} onClick={() => setOpen(!open)}><i className="pf-dot" style={{ background: cur.color }} /><span className="grow">{cur.label}</span><Icon n="chevdown" size={14} style={{ transform: open ? 'rotate(180deg)' : undefined }} /></button>
     <div className={'pmenu-sub' + (open ? ' on' : '')}>{STATUSES.map(x => <button key={x.k} className="pmenu-row" onClick={() => { set(x.k, 60 * 8); setOpen(false) }}><i className="pf-dot" style={{ background: x.color }} />{x.label}{status === x.k && <Icon n="check" size={14} />}</button>)}</div>
-    <button className="pmenu-row" onClick={() => { set(status === 'dnd' ? 'available' : 'dnd', 60); toast(status === 'dnd' ? 'Notifications back on' : 'Notifications paused for 1 hour') ; onClose() }}><Icon n="bell" size={18} /><span className="grow">{status === 'dnd' ? 'Resume notifications' : 'Pause notifications'}</span></button>
-    <button className="pmenu-row" onClick={() => { onClose(); onPrefs() }}><Icon n="settings" size={18} /><span className="grow">Status, ringtone and sounds</span></button>
+    <button className="pmenu-row" onClick={() => { set(status === 'dnd' ? 'available' : 'dnd', 60); toast(status === 'dnd' ? 'Notifications back on' : 'Notifications paused for 1 hour'); onClose() }}><Icon n={status === 'dnd' ? 'bell' : 'belloff'} size={18} /><span className="grow">{status === 'dnd' ? 'Resume notifications' : 'Pause notifications'}</span></button>
+    <button className="pmenu-row" onClick={() => { onClose(); onPrefs() }}><Icon n="settings" size={18} /><span className="grow">{note ? 'Status and sounds' : 'Set a status message, ringtone and sounds'}</span></button>
     <hr />
-    <button className="pmenu-row" onClick={() => { onClose(); onOut() }}><Icon n="userplus" size={18} /><span className="grow">Add another account</span></button>
+    <button className="pmenu-row" onClick={() => { onClose(); onOut() }}><Icon n="userplus" size={18} /><span className="grow">Sign in with another account</span></button>
   </div></>
 }
 
@@ -108,6 +111,19 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
     if (n > 0) { try { const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d')!; x.fillStyle = '#c4314b'; x.beginPath(); x.arc(16, 16, 16, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = 'bold 19px Segoe UI, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(n > 9 ? '9+' : String(n), 16, 17); icon = c.toDataURL('image/png') } catch { /* badge icon is optional */ } }
     d.badge(n, icon)
   }, [unread, chatUnread])
+  const [note, setNote] = useState(user.status_msg || ''), [find, setFind] = useState(false), [keys, setKeys] = useState(false)
+  useEffect(() => { setNote(user.status_msg || '') }, [user.status_msg])
+  useEffect(() => {
+    const to = ['/notifications', '/chat', '/calendar', '/calls', '/teams', '/tasks']
+    const f = (e: KeyboardEvent) => {
+      const c = e.ctrlKey || e.metaKey, k = e.key.toLowerCase()
+      if (c && !e.shiftKey && k === 'k') { e.preventDefault(); setFind(v => !v) }
+      else if (c && k === '/') { e.preventDefault(); setKeys(v => !v) }
+      else if (e.altKey && !c && /^Digit[1-6]$/.test(e.code)) { e.preventDefault(); nav(to[+e.code.slice(5) - 1]) }
+      else if (e.altKey && !c && e.code === 'KeyN') { e.preventDefault(); nav('/chat?new=1') }
+    }
+    window.addEventListener('keydown', f); return () => window.removeEventListener('keydown', f)
+  }, [nav])
   const [status, setStatus] = useState<string>((user as any).status || 'available')
   const [showPrefs, setShowPrefs] = useState(false), [showUpd, setShowUpd] = useState(false), upd = useUpdate()
   const [pushState, setPushState] = useState<string>('')
@@ -121,9 +137,17 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   const item = (to: string, label: string, icon: string, badge?: number) =>
     <NavLink to={to} className={({ isActive }) => (isActive || (to === '/tasks' && task) ? 'active' : '')}><span style={{ position: 'relative', display: 'grid' }}><Icon n={icon as any} size={22} />{!!badge && <em>{badge > 99 ? '99+' : badge}</em>}</span>{label}</NavLink>
   return <div className="shell">
-    <header className="appbar"><img className="logo-img" src="/spr_logo_white.png" alt="SPR" /><b>SPR Workspace</b></header>
+    <header className="appbar"><img className="logo-img" src="/spr_logo_white.png" alt="SPR" /><b>SPR Workspace</b><span className="grow" /><button className="icon-btn" aria-label="Search" onClick={() => setFind(true)}><Icon n="search" size={21} /></button></header>
+    <header className="topbar">
+      <div className="tb-l"><img className="logo-img" src="/spr_logo_white.png" alt="SPR" /><b>SPR Workspace</b></div>
+      <button className="tb-find" onClick={() => setFind(true)}><Icon n="search" size={16} /><span>Search people, chats and messages</span><kbd>Ctrl K</kbd></button>
+      <div className="tb-r">
+        <button className="icon-btn" title="Keyboard shortcuts (Ctrl /)" aria-label="Keyboard shortcuts" onClick={() => setKeys(true)}><Icon n="keyboard" size={19} /></button>
+        <button className="icon-btn" title={dark ? 'Light mode' : 'Dark mode'} aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={19} /></button>
+        <button className="tb-me" title={user.name} aria-label="Your account and status" aria-expanded={pmenu} onClick={() => setPmenu(!pmenu)}><Ava p={user} size={34} /><span className="st-dot" style={{ background: statusColor(status) }} /></button>
+      </div>
+    </header>
     <aside className="rail">
-      <img className="logo-img" src="/spr_logo_white.png" alt="SPR" />
       {item('/notifications', 'Activity', 'activity', unread)}
       {item('/chat', 'Chat', 'chat', chatUnread)}
       {item('/calendar', 'Calendar', 'calendar')}
@@ -133,16 +157,16 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       {isSA(user) && item('/admin', 'Admin', 'settings')}
       <span className="grow" />
       {hasDesk && <a className="ri" title="Download the Windows desktop app" href="/downloads/desktop" download><Icon n="install" size={20} />Desktop</a>}
-      <button className="ri" title={dark ? 'Light mode' : 'Dark mode'} onClick={flip}><Icon n={dark ? 'sun' : 'moon'} size={20} />{dark ? 'Light' : 'Dark'}</button>
       <UpdateButton u={upd} onOpen={() => setShowUpd(true)} />
-      <button className="ri" title={user.name} onClick={() => setPmenu(!pmenu)} style={{ marginTop: 6, position: 'relative' }}><Ava p={user} size={40} /><span className="st-dot" style={{ background: statusColor(status), position: 'absolute', right: 8, bottom: 4, width: 12, height: 12, border: '2px solid #3a0a2a' }} /></button>
     </aside>
     {showUpd && upd && <UpdatePanel u={upd} onClose={() => setShowUpd(false)} />}
-    {showPrefs && <Prefs status={status} onStatus={setStatus} onClose={() => setShowPrefs(false)} />}
-    {pmenu && <ProfileMenu user={user} status={status} onStatus={setStatus} onProfile={() => setProf(true)} onPrefs={() => setShowPrefs(true)} onOut={out} onClose={() => setPmenu(false)} />}
+    {find && <Command me={user} onClose={() => setFind(false)} onKeys={() => setKeys(true)} onPrefs={() => setShowPrefs(true)} onFlip={flip} />}
+    {keys && <Shortcuts onClose={() => setKeys(false)} />}
+    {showPrefs && <Prefs note={note} onNote={setNote} status={status} onStatus={setStatus} onClose={() => setShowPrefs(false)} />}
+    {pmenu && <ProfileMenu user={user} note={note} status={status} onStatus={setStatus} onProfile={() => setProf(true)} onPrefs={() => setShowPrefs(true)} onOut={out} onClose={() => setPmenu(false)} />}
     {prof && <Profile user={user} onUser={onUser} onClose={() => setProf(false)} />}
     {pushState === 'off' && <div className="pushbar"><Icon n="bell" size={18} /><span>Get a ring for calls and an alert for messages, even when the app is closed.</span><button className="btn sm" onClick={turnOn}>Turn on</button><button className="icon-btn" aria-label="Dismiss" onClick={() => setPushState('dismissed')}><Icon n="x" size={16} /></button></div>}
-    <main className={full ? 'fill' : ''}>
+    <main className={full ? 'fill' : ''} key={loc.pathname.split('/')[1]}>
       {task && <TasksBar />}
       <Routes>
         <Route path="/" element={<Navigate to="/chat" replace />} />
@@ -172,7 +196,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
     </nav>
     {more && <div className="sheet-bg" onClick={() => setMore(false)}><div className="sheet" onClick={e => e.stopPropagation()}>
       <div className="sheet-grab" />
-      <div className="row" style={{ gap: 12, marginBottom: 6 }} onClick={() => { setMore(false); setProf(true) }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{roleLabel(user)}{user.email ? ' · ' + user.email : ''}</small></div></div>
+      <div className="row" style={{ gap: 12, marginBottom: 6 }} onClick={() => { setMore(false); setProf(true) }}><Ava p={user} size={46} /><div><b>{user.name}</b><br /><small className="mute">{note || user.email || roleLabel(user)}</small></div></div>
       <button className="sheet-item" onClick={() => { setMore(false); setProf(true) }}><Icon n="user" size={18} /> My profile</button>
       <button className="sheet-item" onClick={() => { setMore(false); setShowPrefs(true) }}><i className="pf-dot" style={{ background: statusColor(status) }} /> Status and sounds</button>
       <button className="sheet-item" onClick={() => { setMore(false); nav('/calls') }}><Icon n="phone" size={18} /> Calls</button>

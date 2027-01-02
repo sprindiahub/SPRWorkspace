@@ -21,7 +21,7 @@ function PeoplePicker({ me, value, onChange }: { me: User; value: PersonHit[]; o
     {value.length > 0 && <div className="chiprow" style={{ marginBottom: 6 }}>{value.map(p => <button key={p.id} type="button" className="fchip on" onClick={() => onChange(value.filter(v => v.id !== p.id))}>{p.name} <Icon n="x" size={12} /></button>)}</div>}
     <input type="search" placeholder="Search people by name, e-mail or department" value={t} onChange={e => setT(e.target.value)} />
     {hits.length > 0 && <div className="pick-list" style={{ maxHeight: 200 }}>{hits.map(p => <button type="button" key={p.id} className="prow pick" onClick={() => { onChange([...value, p]); setT('') }}>
-      <Ava p={p} size={30} online={isOnline(p.last_seen || null)} /><span><b>{p.name}</b><small>{[p.title, p.department].filter(Boolean).join(' · ') || p.email}</small></span></button>)}</div>}
+      <Ava p={p} size={30} online={isOnline(p.last_seen || null)} /><span><b>{p.name}</b><small>{[p.title, p.department].filter(Boolean).join(', ') || p.email}</small></span></button>)}</div>}
   </div>
 }
 
@@ -118,9 +118,9 @@ function Detail({ id, me, onClose, onEdit, onChanged }: { id: number; me: User; 
   const ics = () => fetch(`/api/meetings/${m.id}/ics`, { headers: { Authorization: 'Bearer ' + localStorage.getItem('spr_ws_token') } }).then(r => r.blob()).then(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'meeting.ics'; a.click() }).catch(() => toast('Could not download'))
   return <Modal title={m.title} onClose={onClose}>
     <div className="mdetail">
-      <p className="muted"><Icon n="calendar" size={15} /> {new Date(m.start_at).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })} · {fmtClock(m.start_at)} – {fmtClock(m.end_at)}</p>
+      <p className="muted"><Icon n="calendar" size={15} /> {new Date(m.start_at).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}, {fmtClock(m.start_at)} – {fmtClock(m.end_at)}</p>
       {m.recurrence !== 'none' && <p className="muted"><Icon n="repeat" size={15} /> {REPEAT[m.recurrence]}</p>}
-      <p className="muted">Organised by <b>{m.organizer_name}</b>{m.chat_name ? ` · shared in ${m.chat_name}` : ''}</p>
+      <p className="muted">Organised by <b>{m.organizer_name}</b>{m.chat_name ? `, shared in ${m.chat_name}` : ''}</p>
       {m.description && <p style={{ whiteSpace: 'pre-wrap' }}>{m.description}</p>}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         <button className="btn" onClick={() => nav('/meet/' + m.id)}><Icon n="video" size={16} /> {isLive(m) ? 'Join now' : 'Open meeting room'}</button>
@@ -132,10 +132,10 @@ function Detail({ id, me, onClose, onEdit, onChanged }: { id: number; me: User; 
         <button className={'fchip' + (mineResp === 'accepted' ? ' on' : '')} onClick={() => respond('accepted')}>Accept</button>
         <button className={'fchip' + (mineResp === 'declined' ? ' on' : '')} onClick={() => respond('declined')}>Decline</button></div>}
       <h4 style={{ margin: '16px 0 6px' }}>People ({m.attendees?.length ?? 0})</h4>
-      <div className="plist">{m.attendees?.map(a => <div key={a.id} className="prow"><Ava p={a} size={30} /><span><b>{a.name}{a.id === m.organizer_id && ' · organiser'}</b><small>{a.title || 'User'}</small></span>
+      <div className="plist">{m.attendees?.map(a => <div key={a.id} className="prow"><Ava p={a} size={30} /><span><b>{a.name}{a.id === m.organizer_id && ' (organiser)'}</b><small>{a.title || 'User'}</small></span>
         <span className="pill">{a.id === m.organizer_id ? 'Organiser' : a.response}</span></div>)}</div>
       {!!m.recordings?.length && <><h4 style={{ margin: '16px 0 6px' }}>Recordings</h4>
-        {m.recordings.map(r => <div key={r.id} className="prow"><Icon n="record" size={18} /><span><b>{new Date(r.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</b><small>{r.seconds ? fmtDur(r.seconds) : ''} {r.size ? '· ' + fmtSize(r.size) : ''} · by {r.by_name}</small></span>
+        {m.recordings.map(r => <div key={r.id} className="prow"><Icon n="record" size={18} /><span><b>{new Date(r.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</b><small>{r.seconds ? fmtDur(r.seconds) : ''} {r.size ? fmtSize(r.size) : ''} by {r.by_name}</small></span>
           <button className="icon-btn" aria-label="Download recording" onClick={() => window.open(`/api/recordings/${r.id}/file?dl=1&t=${tok}`)}><Icon n="download" size={17} /></button>
           {mine && <button className="icon-btn" aria-label="Delete recording" onClick={() => confirm('Delete this recording?') && api.del(`/recordings/${r.id}`).then(load).catch(e => toast(e.message))}><Icon n="trash" size={17} /></button>}</div>)}</>}
       {mine && <div className="row" style={{ gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
@@ -153,7 +153,7 @@ const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString('en-
 export default function CalendarPage({ me }: { me: User }) {
   const nav = useNavigate(), { id } = useParams()
   const narrow = typeof window !== 'undefined' && window.innerWidth < 769
-  const [anchor, setAnchor] = useState(new Date()), [view, setView] = useState<View>(narrow ? 'day' : 'work'), [side, setSide] = useState(!narrow)
+  const [anchor, setAnchor] = useState(new Date()), [view, setView] = useState<View>(narrow ? 'day' : [0, 6].includes(new Date().getDay()) ? 'week' : 'work'), [side, setSide] = useState(!narrow)
   const [list, setList] = useState<Meeting[]>([]), [form, setForm] = useState<{ init?: Meeting; day?: Date } | null>(null), [openId, setOpenId] = useState<number | null>(id ? +id : null)
   const [showCal, setShowCal] = useState(true), [menu, setMenu] = useState<'' | 'view' | 'new'>(''), [now, setNow] = useState(new Date()), [mini, setMini] = useState(() => new Date())
   const range = useMemo(() => {
@@ -168,7 +168,8 @@ export default function CalendarPage({ me }: { me: User }) {
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(t) }, [])
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => { if (body.current) body.current.scrollTop = Math.max(0, (new Date().getHours() - 2)) * HOUR }, [])
-  const go = (d: Date) => { setAnchor(d); setMini(d) }
+  const see = (d: Date) => { setAnchor(d); if (view === 'work' && [0, 6].includes(d.getDay())) setView('week') }
+  const go = (d: Date) => { see(d); setMini(d) }
   const days = useMemo(() => { if (view === 'day') return [new Date(anchor)]; const m = mondayOf(anchor); return Array.from({ length: view === 'work' ? 5 : 7 }, (_, i) => addDays(m, i)) }, [anchor, view])
   const step = (n: number) => go(addDays(anchor, view === 'day' ? n : 7 * n))
   const label = days.length === 1 ? days[0].toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
@@ -199,12 +200,10 @@ export default function CalendarPage({ me }: { me: User }) {
           <button className="icon-btn" aria-label="Previous month" onClick={() => setMini(new Date(mini.getFullYear(), mini.getMonth() - 1, 1))}><Icon n="chevron" size={16} style={{ transform: 'rotate(180deg)' }} /></button>
           <button className="icon-btn" aria-label="Next month" onClick={() => setMini(new Date(mini.getFullYear(), mini.getMonth() + 1, 1))}><Icon n="chevron" size={16} /></button></div>
         <div className="mini-dow">{['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => <span key={i}>{d}</span>)}</div>
-        <div className="mini-cells">{cells.map(d => <button key={d.toISOString()} className={(d.getMonth() !== mini.getMonth() ? 'out ' : '') + (sameDay(d, now) ? 'today ' : '') + (d >= wk && d < wkEnd ? 'inwk ' : '') + (byDay.has(dkey(d)) ? 'has' : '')} onClick={() => setAnchor(d)}>{d.getDate()}</button>)}</div>
+        <div className="mini-cells">{cells.map(d => <button key={d.toISOString()} className={(d.getMonth() !== mini.getMonth() ? 'out ' : '') + (sameDay(d, now) ? 'today ' : '') + (d >= wk && d < wkEnd ? 'inwk ' : '') + (byDay.has(dkey(d)) ? 'has' : '')} onClick={() => see(d)}>{d.getDate()}</button>)}</div>
       </div>
-      <button className="cal2-link" onClick={() => toast('Your SPR Workspace calendar is the only one connected')}><Icon n="plus" size={16} /> Add calendar</button>
       <div className="cal2-sec"><Icon n="chevdown" size={14} /> My calendars</div>
       <label className="cal2-chk"><input type="checkbox" checked={showCal} onChange={e => setShowCal(e.target.checked)} /> Calendar</label>
-      <button className="cal2-link sm" onClick={() => setShowCal(true)}>Show all</button>
     </aside>}
     <section className="cal2-main">
       <div className="cal2-bar">

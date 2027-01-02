@@ -48,7 +48,7 @@ export default function Profile({ user, onUser, onClose }: { user: User; onUser:
     <label>Job title<input value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Accounts Manager" /></label>
     <label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" placeholder="+91" /></label>
     <label>E-mail<input value={user.email || ''} disabled /></label>
-    <label>Username and role<input value={`${user.username} · ${roleLabel(user)}`} disabled /></label>
+    <label>Username and role<input value={`${user.username} (${roleLabel(user)})`} disabled /></label>
     <small className="mute">E-mail, username and role are managed by the Super Admin.</small>
     <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
       <button className="btn ghost" onClick={onClose}>Cancel</button>

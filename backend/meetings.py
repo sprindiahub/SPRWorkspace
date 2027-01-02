@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 import jwt
@@ -45,7 +45,7 @@ def _parse(s: str, what: str) -> datetime:
     except Exception:
         raise HTTPException(400, f"{what} is not a valid date and time")
     if d.tzinfo is not None:
-        d = d.astimezone(tz=None).replace(tzinfo=None) - (datetime.now() - datetime.utcnow())
+        d = d.astimezone(timezone.utc).replace(tzinfo=None)
     return d
 
 
@@ -188,7 +188,7 @@ def _mail_invites(mt: dict, org: dict, people: List[dict], verb: str):
 @router.get("/api/people")
 def people(q_: str = Query("", alias="q"), limit: int = 25, u: dict = Depends(m.signed_in)):
     t = q_.strip().lower()
-    rows = q("""SELECT us.id,us.username,us.name,us.email,us.title,us.role,us.pastel_color,us.last_seen,
+    rows = q("""SELECT us.id,us.username,us.name,us.email,us.title,us.role,us.pastel_color,us.last_seen,us.status,us.status_until,
                        us.department_id,d.name AS department
                 FROM users us LEFT JOIN departments d ON d.id=us.department_id WHERE us.is_active=1 ORDER BY us.name""")
     now = datetime.utcnow()
@@ -198,6 +198,8 @@ def people(q_: str = Query("", alias="q"), limit: int = 25, u: dict = Depends(m.
         if t and not all(w in hay for w in t.split()):
             continue
         ls = _d(r["last_seen"])
+        until = _d(r.pop("status_until"))
+        r["status"] = "available" if until and until < now else (r["status"] or "available")
         r["online"] = bool(ls and (now - ls).total_seconds() < 120)
         out.append(r)
     out.sort(key=lambda r: (not r["online"], r["name"].lower()) if not t else (not r["name"].lower().startswith(t), r["name"].lower()))
@@ -274,7 +276,18 @@ def _end_call(mid: int):
     if not r.rowcount:
         return
     mt = _meeting(mid)
-    if mt["had_joined"]:
+    if mt["instant"]:                              # a phone-style call: it only happened if someone picked up
+        ppl = q("SELECT user_id,response FROM meeting_attendees WHERE meeting_id=:m", m=mid)
+        if ppl and not any(p["response"] == "accepted" for p in ppl):
+            _event(mt, "call_end", "Call declined" if all(p["response"] == "declined" for p in ppl) else "Missed call")
+        else:
+            _event(mt, "call_end", f"Call ended {_dur((now - mt['call_started_at']).total_seconds())}")
+        import chat
+        who = (q1("SELECT name FROM users WHERE id=:i", i=mt["organizer_id"]) or {}).get("name") or "Someone"
+        for p in ppl:
+            if p["response"] == "pending":
+                chat._missed(mid, p["user_id"], who)
+    elif mt["had_joined"]:
         _event(mt, "call_end", f"Call ended {_dur((now - mt['call_started_at']).total_seconds())}")
     else:
         _event(mt, "call_end", "Missed call")
@@ -307,7 +320,7 @@ def call_history(u: dict = Depends(m.signed_in)):
                 ORDER BY mt.id DESC LIMIT 100""", u=u["id"])
     out = []
     for r in rows:
-        mt = q1("SELECT * FROM meetings WHERE id=:i", i=r["id"])
+        mt = _meeting(r["id"])
         ppl = [a for a in _attendees(mt["id"]) if a["id"] != u["id"]]
         if mt["organizer_id"] != u["id"]:
             org = q1("SELECT id,name,username,email,pastel_color,title,photo FROM users WHERE id=:i", i=mt["organizer_id"])
@@ -315,10 +328,13 @@ def call_history(u: dict = Depends(m.signed_in)):
                 ppl.insert(0, org)
         mine = mt["organizer_id"] == u["id"]
         missed = bool(q1("SELECT 1 AS x FROM call_missed WHERE meeting_id=:m AND user_id=:u", m=mt["id"], u=u["id"]))
+        rs = {a["user_id"]: a["response"] for a in q("SELECT user_id,response FROM meeting_attendees WHERE meeting_id=:m", m=mt["id"])}
+        answered = not rs or "accepted" in rs.values()
+        way = "outgoing" if mine else "declined" if rs.get(u["id"]) == "declined" else "missed" if missed else "incoming"
         start = mt["call_started_at"] or mt["start_at"]
         secs = int((mt["ended_at"] - mt["call_started_at"]).total_seconds()) if mt["ended_at"] and mt["call_started_at"] else 0
-        out.append(m.clean_deep({"id": mt["id"], "direction": "outgoing" if mine else ("missed" if missed else "incoming"),
-                                 "title": mt["title"], "start_at": start, "seconds": secs, "live": mt["ended_at"] is None and bool(mt["had_joined"]),
+        out.append(m.clean_deep({"id": mt["id"], "direction": way, "answered": answered,
+                                 "title": mt["title"], "start_at": start, "seconds": secs if answered else 0, "live": mt["ended_at"] is None and bool(mt["had_joined"]),
                                  "chat_id": mt["chat_id"], "people": ppl[:4], "count": len(ppl)}))
     return {"calls": out}
 
@@ -333,7 +349,7 @@ def list_meetings(frm: Optional[str] = Query(None, alias="from"), to: Optional[s
     rows = q("""SELECT DISTINCT mt.id FROM meetings mt
                 LEFT JOIN meeting_attendees a ON a.meeting_id=mt.id AND a.user_id=:u
                 LEFT JOIN chat_members cm ON cm.chat_id=mt.chat_id AND cm.user_id=:u AND cm.removed=0
-                WHERE mt.cancelled=0 AND (mt.organizer_id=:u OR a.id IS NOT NULL OR cm.id IS NOT NULL)""", u=u["id"])
+                WHERE mt.cancelled=0 AND COALESCE(mt.instant,0)=0 AND (mt.organizer_id=:u OR a.id IS NOT NULL OR cm.id IS NOT NULL)""", u=u["id"])
     out = []
     for r in rows:
         mt = _meeting(r["id"])
@@ -594,7 +610,8 @@ def poll(mid: int, sig: int = 0, msg: int = 0, u: dict = Depends(m.signed_in)):
         x("UPDATE meetings SET recording_by=NULL WHERE id=:i", i=mid)
         rec = None
     rec_name = next((p["name"] for p in parts if p["id"] == rec), None)
-    return m.clean_deep({"sid": me["sid"], "participants": parts, "signals": sigs, "messages": msgs,
+    declined = [r["user_id"] for r in q("SELECT user_id FROM meeting_attendees WHERE meeting_id=:m AND response='declined'", m=mid)] if mt["instant"] else []
+    return m.clean_deep({"sid": me["sid"], "declined": declined, "participants": parts, "signals": sigs, "messages": msgs,
                          "recording_by": rec, "recording_name": rec_name, "cancelled": bool(mt["cancelled"])})
 
 
@@ -726,7 +743,7 @@ def recording_delete(rid: int, u: dict = Depends(m.signed_in)):
 # ---------------------------------------------------------------- reminders (10 minutes before)
 def _remind_once():
     now = datetime.utcnow()
-    for r in q("SELECT id FROM meetings WHERE cancelled=0"):
+    for r in q("SELECT id FROM meetings WHERE cancelled=0 AND COALESCE(instant,0)=0"):
         mt = _meeting(r["id"])
         nxt = next((s for s, e in _occurrences(mt, now, now + timedelta(minutes=10)) if s > now), None)
         if not nxt:

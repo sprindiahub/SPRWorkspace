@@ -2,7 +2,7 @@
 const TOKEN = 'spr_ws_token'
 const USER = 'spr_ws_user'
 
-export type User = { id: number; username: string; name: string; email?: string | null; role: 'superadmin' | 'user'; title?: string | null; department_id?: number | null; pastel_color: string; phone?: string | null; photo?: string | null; is_active?: number; last_seen?: string | null }
+export type User = { id: number; username: string; name: string; email?: string | null; role: 'superadmin' | 'user'; title?: string | null; department_id?: number | null; pastel_color: string; phone?: string | null; photo?: string | null; is_active?: number; last_seen?: string | null; status_msg?: string | null }
 export type Person = { id: number; name: string; pastel_color: string; title?: string | null; username?: string; email?: string | null }
 export type Dept = { id: number; name: string; description: string | null; people: number }
 export type Channel = { id: number; name: string; description: string | null; unread: number; removed: number }
@@ -11,12 +11,14 @@ export type TeamMember = Person & { role: 'owner' | 'member' }
 export type TeamDetail = Omit<Team, 'members' | 'channels'> & { members: TeamMember[]; can_manage: boolean }
 export type ChatItem = {
   id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; removed: number; unread: number
-  last: { text: string; at: string; by: string; mine: boolean } | null; other?: Person & { last_seen?: string | null }; members?: number
+  last: { text: string; at: string; by: string; mine: boolean; sys?: boolean } | null; other?: Person & { last_seen?: string | null; status?: string }; members?: number; pinned?: boolean | number; mute?: number
 }
-export type ChatInfo = { id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; team_name?: string; removed: number; can_post: boolean; mute?: number; other?: Person & { last_seen?: string | null }; members?: Person[] }
+export type ChatInfo = { id: number; kind: 'channel' | 'group' | 'direct'; name: string; description: string | null; team_id: number | null; team_name?: string; removed: number; can_post: boolean; mute?: number; pinned?: boolean | number; other?: Person & { last_seen?: string | null; status?: string; status_msg?: string | null; phone?: string | null }; members?: (Person & { status?: string; last_seen?: string | null })[] }
+export type Poll = { options: { text: string; votes: number[] }[]; multi: boolean | number; closed: boolean | number }
 export type Msg = {
   id: number; chat_id: number; user_id: number; user_name: string; user_color: string; body: string | null; deleted: number; edited: number; created_at: string
   kind?: string | null; ref?: number | null
+  pinned?: boolean; forwarded?: string | null; poll?: Poll | null; chat_name?: string; chat_kind?: string
   reactions: Record<string, number[]>; reply: { id: number; user_name: string; text: string } | null; file: { name: string; size: number; type: string } | null
 }
 export type Task = {
@@ -33,14 +35,16 @@ export type Meeting = {
   my_response?: 'pending' | 'accepted' | 'declined' | 'organizer' | null; attendee_count?: number; attendees?: Attendee[]
   recordings?: { id: number; seconds: number | null; size: number | null; created_at: string; by_name: string }[]; recording_by?: number | null
 }
-export type PersonHit = Person & { department?: string | null; role?: string; last_seen?: string | null; online?: boolean }
+export type PersonHit = Person & { department?: string | null; role?: string; last_seen?: string | null; online?: boolean; status?: string }
 export const MAX_FILE = 25 * 1024 * 1024
 export const fmtSize = (n: number) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB'
-export const fmtTime = (s: string) => new Date(s).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+export const fmtTime = (s: string) => new Date(s).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })
 export const fmtDay = (s: string) => {
   const d = new Date(s), t = new Date(), y = new Date(); y.setDate(t.getDate() - 1)
   return d.toDateString() === t.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' })
 }
+/** Message text without the bold and italic marks, for previews. */
+export const plain = (t?: string | null) => (t || '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])/g, '$1')
 export const shortAgo = (s: string) => {
   const d = new Date(s), t = new Date()
   return d.toDateString() === t.toDateString() ? fmtTime(s) : fmtDay(s)
@@ -78,6 +82,8 @@ export const api = {
   put: <T,>(p: string, b?: unknown) => call<T>('PUT', p, b ?? {}),
   del: <T,>(p: string) => call<T>('DELETE', p),
 }
+/** Where a message or chat lives: channels open inside Teams, everything else in Chat. */
+export const chatPath = (c: { id: number; kind?: string }, msg?: number) => (c.kind === 'channel' ? `/teams?chat=${c.id}` : `/chat/${c.id}`) + (msg ? (c.kind === 'channel' ? '&' : '?') + 'm=' + msg : '')
 export const qs = (o: Record<string, string | number | undefined>) =>
   Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&')
 
@@ -86,7 +92,7 @@ export const fmtDate = (s?: string | null) => s ? new Date(s.length === 10 ? s +
 export const fmtClock = (s: string) => new Date(s).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })
 export const toLocalInput = (d: Date) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16) }
 export const fmtDur = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0') }
-export const fmtDT = (s: string) => new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+export const fmtDT = (s: string) => new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })
 export const isOverdue = (t: { due_date: string | null; status: string }) => !!t.due_date && t.status === 'Open' && t.due_date < new Date().toISOString().slice(0, 10)
 
 export type CallStatus = { state: 'live' | 'ended' | 'scheduled' | 'cancelled'; title: string; start_at: string | null; end_at: string | null; seconds: number; live: number; recordings: { id: number; seconds: number; size: number }[] }

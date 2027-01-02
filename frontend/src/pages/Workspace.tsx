@@ -1,7 +1,8 @@
-﻿import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, fmtDate, fmtDT, isOverdue, Person, PRIORITIES, qs, Task, User } from '../api'
 import { Avatar, Avatars, Err, Modal, Prio, Status, toast } from '../ui'
+import { Icon } from '../icons'
 
 export function TaskModal({ task, people, me, onClose, onSaved }: { task?: Task; people: Person[]; me: User; onClose: () => void; onSaved: (id?: number) => void }) {
   const [title, setTitle] = useState(task?.title || ''), [desc, setDesc] = useState(task?.description || '')
@@ -72,7 +73,7 @@ export default function Workspace({ user }: { user: User }) {
           {loading ? <div className="empty">Loading…</div> : tasks.length === 0 ? <div className="empty">No tasks match.</div> : tasks.map(t =>
             <div key={t.id} className={'titem' + (String(t.id) === id ? ' sel' : '')} onClick={() => nav(`/workspace/${t.id}`)}>
               <b>{t.title}</b>
-              <div className="meta"><Prio v={t.priority} /><Status v={t.status} />{t.due_date && <span className={isOverdue(t) ? 'neg' : ''}>Due {fmtDate(t.due_date)}</span>}<span>💬 {t.note_count}</span></div>
+              <div className="meta"><Prio v={t.priority} /><Status v={t.status} />{t.due_date && <span className={isOverdue(t) ? 'neg' : ''}>Due {fmtDate(t.due_date)}</span>}<span><Icon n="chat" size={13} /> {t.note_count}</span></div>
               <div className="meta" style={{ marginTop: 6 }}><Avatar p={{ name: t.creator_name, pastel_color: t.creator_color }} /> {t.creator_name} <Avatars list={t.participants} /></div>
             </div>)}
         </div>
@@ -97,7 +98,7 @@ export default function Workspace({ user }: { user: User }) {
               {cur.participants.map(p => <span key={p.id} className="chip" style={{ background: p.pastel_color }}><Avatar p={p} />{p.name}
                 {canManage && <button title="Remove" onClick={() => run(() => api.del(`/tasks/${cur.id}/participants/${p.id}`))}>×</button>}</span>)}
               {canManage && <><select value={addP} className="addp" onChange={e => { const v = e.target.value; setAddP(''); if (v) run(() => api.post(`/tasks/${cur.id}/participants`, { user_id: +v }), 'Person added') }}>
-                <option value="">＋ Add person</option>{people.filter(p => !partIds.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></>}
+                <option value="">Add person</option>{people.filter(p => !partIds.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></>}
             </div>
             <Err e={err} />
           </div>
@@ -105,7 +106,7 @@ export default function Workspace({ user }: { user: User }) {
             {cur.notes!.map(n => {
               const mine = n.user_id === user.id
               return <div key={n.id} className={'note' + (n.note_type === 'original' ? ' original' : '') + (mine ? ' mine' : '')} style={{ background: n.user_color }}>
-                <div className="who">{n.user_name}{n.note_type === 'original' && ' · original'}<span>{fmtDT(n.created_at)}{n.edited ? ' · edited' : ''}</span></div>
+                <div className="who">{n.user_name}{n.note_type === 'original' && ' (original)'}<span>{fmtDT(n.created_at)}{n.edited ? ', edited' : ''}</span></div>
                 {editing?.id === n.id ? <>
                   <textarea rows={3} value={editing.text} onChange={e => setEditing({ id: n.id, text: e.target.value })} />
                   <div className="row" style={{ marginTop: 6 }}><button className="btn sm" onClick={() => run(async () => { await api.put(`/tasks/notes/${n.id}`, { note_text: editing.text }); setEditing(null) })}>Save</button><button className="btn ghost sm" onClick={() => setEditing(null)}>Cancel</button></div></>
@@ -121,7 +122,7 @@ export default function Workspace({ user }: { user: User }) {
         </>}
       </section>
     </div>
-    {!id && <button className="fab" onClick={() => setModal('new')} aria-label="New task">＋</button>}
+    {!id && <button className="fab" onClick={() => setModal('new')} aria-label="New task"><Icon n="plus" size={24} /></button>}
     {modal === 'new' && <TaskModal people={people} me={user} onClose={() => setModal(null)} onSaved={tid => { setModal(null); loadList(); if (tid) nav(`/workspace/${tid}`) }} />}
     {modal === 'edit' && cur && <TaskModal task={cur} people={people} me={user} onClose={() => setModal(null)} onSaved={() => { setModal(null); refresh() }} />}
   </div>

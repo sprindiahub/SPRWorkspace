@@ -143,7 +143,7 @@ export default function MeetingRoom({ me }: { me: User }) {
   const poll = useCallback(async () => {
     if (!alive.current) return
     try {
-      const r = await api.get<{ sid: string; participants: Part[]; signals: Sig[]; messages: RMsg[]; recording_by: number | null; recording_name: string | null; cancelled: boolean }>(`/meetings/${mid}/poll?sig=${cursor.current.sig}&msg=${cursor.current.msg}`)
+      const r = await api.get<{ sid: string; participants: Part[]; signals: Sig[]; messages: RMsg[]; recording_by: number | null; recording_name: string | null; cancelled: boolean; declined?: number[] }>(`/meetings/${mid}/poll?sig=${cursor.current.sig}&msg=${cursor.current.msg}`)
       if (!alive.current) return
       if (r.cancelled) { toast('This meeting was cancelled'); await leave(); return }
       mySid.current = r.sid; setParts(r.participants); setRecBy(r.recording_by); setRecName(r.recording_name)
@@ -154,6 +154,12 @@ export default function MeetingRoom({ me }: { me: User }) {
         if (sideRef.current !== 'chat') setUnread(n => n + r.messages.filter(m => m.user_id !== me.id).length)
       }
       await reconcile(r.participants)
+      // Someone pressed Decline: say so, and stop ringing once nobody is left to answer
+      const no = (r.declined || []).filter(i => i !== me.id && !r.participants.some(p => p.id === i)), ppl = (meetingRef.current?.attendees || []).filter(a => a.id !== me.id)
+      if (callRoomRef.current && no.length) {
+        no.filter(i => !told.current.has(i)).forEach(i => { told.current.add(i); const n = ppl.find(a => a.id === i)?.name; if (n && (hadOthers.current || ppl.length > 1)) toast(`${n} declined the call`) })
+        if (!hadOthers.current && r.participants.length < 2 && ppl.length > 0 && ppl.every(a => no.includes(a.id))) { setDeclined(true); setNoAnswer(true) }
+      }
       // A call ends when only one person is left (2 people: whoever hangs up ends it for both; 3+: the rest carry on).
       if (callRoomRef.current) {
         if (r.participants.length > 1) { hadOthers.current = true; alone.current = 0 }
@@ -164,6 +170,8 @@ export default function MeetingRoom({ me }: { me: User }) {
     }
   }, [mid])
 
+  const [declined, setDeclined] = useState(false), told = useRef(new Set<number>()), meetingRef = useRef<Meeting | null>(null)
+  meetingRef.current = meeting
   const loopRef = useRef<number>()
   const startLoop = () => { clearTimeout(loopRef.current); const run = async () => { await poll(); if (alive.current) loopRef.current = window.setTimeout(run, 1500) }; run() }
 
@@ -319,10 +327,18 @@ export default function MeetingRoom({ me }: { me: User }) {
     startRing(); const t = setTimeout(() => { stopRing(); setNoAnswer(true) }, 45000)
     return () => { clearTimeout(t); stopRing() }
   }, [calling, noAnswer, err])
+  // After "declined" or "no answer" the call closes by itself and returns to the chat
+  useEffect(() => { if (!calling || !noAnswer) return; const t = setTimeout(leave, 3000); return () => clearTimeout(t) }, [calling, noAnswer])
+  const keys = useRef<(k: string) => void>(() => {}); keys.current = k => { k === 'm' ? toggleMic() : toggleCam() }
+  useEffect(() => {
+    if (phase !== 'in') return
+    const h = (e: KeyboardEvent) => { const k = e.key.toLowerCase(); if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || (k !== 'm' && k !== 'v') || (e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]')) return; e.preventDefault(); keys.current(k) }
+    window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h)
+  }, [phase])
   if (calling) return <div className="room lobby calling"><div className="lobby-card" style={{ textAlign: 'center', alignItems: 'center' }}>
-    <div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo, pastel_color: '#7a2a55' } as any} size={96} /></div>
+    <div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo, pastel_color: '#f3dfb0' } as any} size={96} /></div>
     <h2 style={{ margin: '14px 0 4px' }}>{callTo}</h2>
-    <p className="muted">{noAnswer ? 'No answer' : media === 'idle' ? 'Starting the call…' : 'Calling…'}</p>
+    <p className="muted">{declined ? 'Declined your call' : noAnswer ? 'No answer' : media === 'idle' ? 'Starting the call…' : 'Calling…'}</p>
     <div className="row" style={{ justifyContent: 'center', gap: 12, marginTop: 18 }}>
       <button className="rbtn end" aria-label={noAnswer ? 'Close' : 'Cancel call'} title={noAnswer ? 'Close' : 'Cancel call'} onClick={leave}><Icon n="hangup" /></button></div>
   </div></div>
@@ -330,7 +346,7 @@ export default function MeetingRoom({ me }: { me: User }) {
 
   if (phase === 'lobby') return <div className="room lobby"><div className="lobby-card">
     <h2>{meeting?.title || 'Meeting'}</h2>
-    {meeting && <p className="muted">{new Date(meeting.start_at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} · {fmtClock(meeting.start_at)} – {fmtClock(meeting.end_at)} · {meeting.organizer_name}</p>}
+    {meeting && <p className="muted">{new Date(meeting.start_at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}, {fmtClock(meeting.start_at)} – {fmtClock(meeting.end_at)}, organised by {meeting.organizer_name}</p>}
     <div className="preview">{lv ? <Video stream={localView} muted mirror /> : <div className="noprev"><Ava p={me as any} size={84} /></div>}</div>
     {!secure && <div className="notice">Camera, microphone and recording need a secure (HTTPS) connection, which this address does not have yet. You can still join to watch, listen and chat.</div>}
     {secure && media === 'none' && <div className="notice">No camera or microphone was found or access was blocked. You can still join to watch, listen and chat.</div>}
@@ -343,7 +359,7 @@ export default function MeetingRoom({ me }: { me: User }) {
   const n = tiles.length
   return <div className="room">
     <div className="room-top">
-      <b>{meeting?.title || 'Meeting'}</b><span className="muted">{fmtDur(secs)} · {parts.length} in the {isCallRoom ? 'call' : 'room'}</span>
+      <b>{meeting?.title || 'Meeting'}</b><span className="muted">{fmtDur(secs)}</span><span className="muted">{parts.length} in the {isCallRoom ? 'call' : 'room'}</span>
       {recBy && <span className="recbadge"><i /> {recBy === me.id ? 'You are recording' : `${recName || 'Someone'} is recording`}</span>}
     </div>
     <div className="room-main">
@@ -353,7 +369,7 @@ export default function MeetingRoom({ me }: { me: User }) {
           {!t.cam && <div className="noprev"><Ava p={{ name: t.local ? me.name : t.name, pastel_color: t.color }} size={n > 2 ? 64 : 110} /></div>}
           {!t.local && t.stream && <RemoteAudio stream={t.stream} />}
           {!t.local && t.st !== 'connected' && <span className="tstate">{t.st === 'failed' || t.st === 'disconnected' ? 'Reconnecting…' : 'Connecting…'}</span>}
-          <span className="tname">{t.name}{t.local && !micOn ? ' · muted' : ''}</span></div>)}
+          <span className="tname">{t.local && !micOn && <Icon n="micoff" size={13} />}{t.name}</span></div>)}
         {n === 1 && <div className="alone">You are the only one here. Share the link or invite people from the calendar.</div>}
       </div>
       {side && <aside className="room-side">
@@ -375,15 +391,15 @@ export default function MeetingRoom({ me }: { me: User }) {
       </aside>}
     </div>
     <div className="room-bar">
-      <button className={'rbtn' + (micOn ? '' : ' off')} onClick={toggleMic} aria-label={micOn ? 'Mute' : 'Unmute'} title={micOn ? 'Mute' : 'Unmute'}><Icon n={micOn ? 'mic' : 'micoff'} /></button>
-      <button className={'rbtn' + (camOn ? '' : ' off')} onClick={toggleCam} aria-label={camOn ? 'Turn camera off' : 'Turn camera on'} title="Camera"><Icon n={camOn ? 'video' : 'videooff'} /></button>
+      <button className={'rbtn' + (micOn ? '' : ' off')} onClick={toggleMic} aria-label={micOn ? 'Mute' : 'Unmute'} title={micOn ? 'Mute (M)' : 'Unmute (M)'}><Icon n={micOn ? 'mic' : 'micoff'} /></button>
+      <button className={'rbtn' + (camOn ? '' : ' off')} onClick={toggleCam} aria-label={camOn ? 'Turn camera off' : 'Turn camera on'} title={camOn ? 'Turn camera off (V)' : 'Turn camera on (V)'}><Icon n={camOn ? 'video' : 'videooff'} /></button>
       {picker && <div className="modal-bg" onClick={() => setPicker(null)} style={{ position: 'fixed', inset: 0, background: '#0009', zIndex: 60, display: 'grid', placeItems: 'center' }}>
         <div onClick={e => e.stopPropagation()} style={{ background: '#242424', color: '#fff', borderRadius: 12, padding: 18, width: 'min(760px, 94vw)', maxHeight: '86vh', overflow: 'auto' }}>
           <b style={{ fontSize: 17 }}>Share your screen</b>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10, margin: '12px 0' }}>
             {picker.map(x => <button key={x.id} onClick={() => setPickId(x.id)} style={{ background: pickId === x.id ? '#5b1a3a' : '#333', border: pickId === x.id ? '2px solid #d4a017' : '2px solid transparent', borderRadius: 8, padding: 6, color: '#fff', textAlign: 'left', cursor: 'pointer' }}>
               {x.thumb ? <img src={x.thumb} alt="" style={{ width: '100%', borderRadius: 4, display: 'block' }} /> : <div style={{ height: 100 }} />}
-              <div style={{ fontSize: 12, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.screen ? '🖥 ' : ''}{x.name}</div></button>)}
+              <div style={{ fontSize: 12, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.screen && <Icon n="screen" size={13} />} {x.name}</div></button>)}
           </div>
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 14 }}><input type="checkbox" checked={withAudio} onChange={e => setWithAudio(e.target.checked)} /> Share computer sound <small style={{ opacity: .7 }}>(use headphones to avoid echo)</small></label>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>

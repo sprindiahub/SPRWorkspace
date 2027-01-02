@@ -73,7 +73,7 @@ function Departments() {
     <div className="card"><div className="row"><input placeholder="Department name" value={name} onChange={e => setName(e.target.value)} style={{ flex: 1 }} /><input placeholder="Description (optional)" value={desc} onChange={e => setDesc(e.target.value)} style={{ flex: 2 }} />
       <button className="btn" disabled={!name.trim()} onClick={() => run(api.post('/departments', { name, description: desc }), 'Department added').then(() => { setName(''); setDesc('') })}><Icon n="plus" size={16} /> Add</button></div></div>
     <div className="card flush">{list.map(d => <div key={d.id} className="prow" style={{ padding: '14px 18px', borderTop: '1px solid var(--line)' }}>
-      <span className="ava gbadge" style={{ width: 40, height: 40 }}><Icon n="building" size={20} /></span><span><b>{d.name}</b><small>{d.description || 'No description'} · {d.people} {d.people === 1 ? 'person' : 'people'}</small></span>
+      <span className="ava gbadge" style={{ width: 40, height: 40 }}><Icon n="building" size={20} /></span><span><b>{d.name}</b><small>{d.description || 'No description'}, {d.people} {d.people === 1 ? 'person' : 'people'}</small></span>
       <span className="row" style={{ marginLeft: 'auto', gap: 0 }}>
         <button className="icon-btn" title="Rename" aria-label="Rename" onClick={() => { const n = prompt('Department name', d.name); if (n?.trim()) run(api.put(`/departments/${d.id}`, { name: n, description: d.description || '' }), 'Saved') }}><Icon n="edit" size={17} /></button>
         <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => confirm(`Delete department "${d.name}"?`) && run(api.del(`/departments/${d.id}`), 'Deleted')}><Icon n="trash" size={17} /></button></span></div>)}
