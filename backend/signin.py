@@ -19,7 +19,7 @@ from db import audit, insert, q1, x
 
 router = APIRouter()
 DOMAINS = tuple(d.strip().lower() for d in os.getenv("LOGIN_DOMAINS", "sprindia.com,sprrg.com").split(",") if d.strip())
-SENDER = os.getenv("MAIL_SENDER", "connect@sprindia.com").strip()   # filled in on the settings page until mail is set up
+SENDER = os.getenv("MAIL_SENDER", "customercare@sprindia.com").strip()   # filled in on the settings page until mail is set up
 MINUTES, TRIES, WAIT = 10, 5, 60                  # code life, wrong tries per code, seconds between codes
 PER_HOUR, PER_DAY, IP_HOUR = 5, 20, 60            # codes per address; codes per network address (an office can share one)
 _sent: dict = {}

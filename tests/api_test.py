@@ -556,7 +556,7 @@ want("user cannot read mail settings", 403, "GET", "/api/admin/mail", P)
 want("user cannot change mail settings", 403, "PUT", "/api/admin/mail", P, GRAPH)
 want("user cannot send a test", 403, "POST", "/api/admin/mail/test", P, {"email": "a.b@sprindia.com"})
 o = want("mail page before set-up", 200, "GET", "/api/admin/mail", sa)
-assert not o["on"] and o["sender"] == o["user"] == "connect@sprindia.com", o
+assert not o["on"] and o["sender"] == o["user"] == "customercare@sprindia.com", o
 want("secret needed", 400, "PUT", "/api/admin/mail", sa, {**GRAPH, "secret": None})
 want("sender must be an address", 400, "PUT", "/api/admin/mail", sa, {**GRAPH, "sender": "x\r\nBcc: a@b.com"})
 want("save mail settings", 200, "PUT", "/api/admin/mail", sa, GRAPH)
@@ -592,15 +592,15 @@ t("a mail that fails is reported, the account stays", r["id"] and r["mail"] == "
 MS["mail"] = 202
 # the Purchase app's connection
 SHARED = Path(os.environ["MAIL_SHARED_ENV"])
-want("shared connection needs the Purchase app", 400, "PUT", "/api/admin/mail", sa, {"mode": "shared", "sender": "connect@sprindia.com"})
+want("shared connection needs the Purchase app", 400, "PUT", "/api/admin/mail", sa, {"mode": "shared", "sender": "customercare@sprindia.com"})
 SHARED.write_text("MS_GRAPH_TENANT_ID=ten-2\nMS_GRAPH_CLIENT_ID='cli-2'\nMS_GRAPH_CLIENT_SECRET=purchase-key\n", "utf-8")
 t("offered once it is there", want("mail page", 200, "GET", "/api/admin/mail", sa)["shared_ready"])
-want("use the shared connection", 200, "PUT", "/api/admin/mail", sa, {"mode": "shared", "sender": "connect@sprindia.com"})
+want("use the shared connection", 200, "PUT", "/api/admin/mail", sa, {"mode": "shared", "sender": "customercare@sprindia.com"})
 o = want("read it back", 200, "GET", "/api/admin/mail", sa)
 t("no details come back", o["shared"] and not any(w in json.dumps(o) for w in ("purchase-key", "ten-2", "cli-2")), o)
 r = add_person("wel.three")
 m_ = mail_to("wel.three@sprindia.com", "Welcome")
-t("welcome mail comes from connect", r["mail"] == "sent" and m_ and m_["from"].replace("%40", "@") == "connect@sprindia.com", m_)
+t("welcome mail comes from customercare", r["mail"] == "sent" and m_ and m_["from"].replace("%40", "@") == "customercare@sprindia.com", m_)
 want("back to own connection", 200, "PUT", "/api/admin/mail", sa, GRAPH)
 for bad_mail in ("x@gmail.com", "x@sprindia.com.evil.com", "x@evilsprindia.com", "x@mail.sprindia.com", "x@sprindia.co", "x@gmail.com@sprindia.com", "sprindia.com", "@sprindia.com",
                  "a b@sprindia.com", "x@sprindia.com\nBcc: y@gmail.com", "x,y@gmail.com;z@sprindia.com", "x+1@sprindia.com", "<x>@sprindia.com", "x@sprindi\u0430.com", ""):

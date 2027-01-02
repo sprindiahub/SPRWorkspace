@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 2027-01-02 - Mail is sent from customercare@sprindia.com
+
+- Mail goes out from customercare@sprindia.com, the mailbox the Purchase app uses, so it arrives under the name "Customer Care". Microsoft 365 always shows the mailbox's own name, and connect@ is named CRM-SPRINDIA.
+
 ## 2027-01-02 - Version 3.3.0: full-screen sharing, clear recordings, call status, teams for everyone
 
 - Mail: Admin > E-mail has "Same as the Purchase app", which uses the Microsoft 365 connection that app already has on the server and sends from connect@sprindia.com. The details are read from that app's settings each time and are not copied. Nothing is sent until the Super Admin saves this.
