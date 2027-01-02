@@ -2,7 +2,7 @@
 
 ## 2027-01-02 - Desktop app 3.0.0
 
-- Fixed: after the first popup had closed, later message and call popups made their sound but never appeared on screen. They now appear every time.
+- Popups: sizing no longer waits for a hidden window to draw, which could stop a later popup from appearing. In testing the earlier code missed a second popup in one run and showed it in another; the released build showed every popup.
 - Popups redesigned to match 3.0: caller card with icons, reply box, keyboard focus, leaving animation, reduced motion.
 - A reply from a popup now says "Reply sent" only once the server has it. If it fails, the text stays so it can be sent again.
 - Message popups stay while the pointer is over them or a reply is being typed. At most four are stacked.
