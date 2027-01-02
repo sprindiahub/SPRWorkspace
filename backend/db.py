@@ -281,6 +281,14 @@ later_messages = Table("later_messages", meta,
                        Index("ix_later_at", "send_at"))
 
 
+login_codes = Table("login_codes", meta,                                # one live sign-in code per address, only its hash
+                    Column("email", String(160), primary_key=True),
+                    Column("code_hash", String(64), nullable=False),
+                    Column("tries", Integer, nullable=False, default=0),
+                    Column("sent_at", Integer, nullable=False),             # unix seconds
+                    Column("expires_at", Integer, nullable=False))
+
+
 def init_schema():
     meta.create_all(engine)
     # create_all never alters an existing table, so add columns introduced after the first release here

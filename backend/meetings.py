@@ -12,7 +12,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
-import jwt
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
@@ -738,17 +737,7 @@ async def upload_recording(mid: int, file: UploadFile = File(...), seconds: int 
 
 def _user_from_query(t: Optional[str] = Query(None), cred=Depends(m.bearer)) -> dict:
     """A <video> tag cannot send a header, so the file URL may carry the token instead."""
-    token = cred.credentials if cred else t
-    if not token:
-        raise HTTPException(401, "Not signed in")
-    try:
-        p = jwt.decode(token, m.JWT_SECRET, algorithms=["HS256"])
-    except jwt.PyJWTError:
-        raise HTTPException(401, "Session expired")
-    row = q1("SELECT * FROM users WHERE username=:u", u=p["sub"])
-    if not row or not row["is_active"] or row["token_ver"] != p["tv"]:
-        raise HTTPException(401, "Session no longer valid")
-    return row
+    return m.user_of(cred.credentials if cred else t)
 
 
 @router.get("/api/recordings/{rid}/file")

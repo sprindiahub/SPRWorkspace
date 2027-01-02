@@ -68,7 +68,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const t = auth.token()
   if (t) h.Authorization = 'Bearer ' + t
   const r = await fetch('/api' + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) })
-  if (r.status === 401 && !path.startsWith('/auth/login')) { auth.clear(); location.href = '/' ; throw new Error('Session expired') }
+  if (r.status === 401 && !path.startsWith('/auth/login')) { auth.clear(); (window as any).sprDesktop?.auth?.(''); location.href = '/' ; throw new Error('Session expired') }
   const data = await r.json().catch(() => ({}))
   if (!r.ok) {
     const d = (data as any).detail

@@ -30,7 +30,7 @@ function create() {
   win = new BrowserWindow({
     ...savedBounds(), minWidth: 420, minHeight: 600, backgroundColor: '#1b1b1d', show: false,
     icon: path.join(__dirname, 'tray.png'), title: 'SPR Workspace',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false }
   })
   win.setMenuBarVisibility(false)   // keeps zoom, reload and edit keys working without Alt opening a menu (Alt+1 to 6 switches section)
   if (readCfg().maximized && !process.argv.includes('--hidden')) win.maximize()
@@ -66,16 +66,23 @@ function checkUpdate(byUser) {
   manual = !!byUser
   if (!app.isPackaged) { setUpd({ state: 'error' }); return }
   autoUpdater.setFeedURL({ provider: 'generic', url: serverUrl().replace(/\/$/, '') + '/updates' })
-  autoUpdater.checkForUpdates().catch(() => setUpd({ state: 'error' }))
+  autoUpdater.checkForUpdates().catch(() => { if (upd.state === 'checking') setUpd({ state: 'error' }) })
 }
 autoUpdater.autoDownload = false
 autoUpdater.autoInstallOnAppQuit = true
 // Update state lives in the app window (Updates button): no pop-up dialogs. The renderer asks, we answer and push changes.
 let upd = { state: 'idle', version: '', percent: 0, current: app.getVersion() }
 const setUpd = o => { upd = Object.assign({}, upd, o); try { win && !win.isDestroyed() && win.webContents.send('upd', upd) } catch {} }
-autoUpdater.on('checking-for-update', () => setUpd({ state: 'checking' }))
+autoUpdater.on('checking-for-update', () => { if (manual || upd.state !== 'available') setUpd({ state: 'checking' }) })   // a background check must not hide the Update now card
 autoUpdater.on('update-not-available', () => setUpd({ state: 'latest' }))
-autoUpdater.on('update-available', info => setUpd({ state: 'available', version: info.version }))
+let told = ''
+autoUpdater.on('update-available', info => {
+  setUpd({ state: 'available', version: info.version })
+  if (told === info.version || !win || (win.isVisible() && win.isFocused()) || !Notification.isSupported()) return
+  told = info.version   // once per version; the window itself shows the same message with an Update now button
+  const n = new Notification({ title: 'SPR Workspace update', body: `Version ${info.version} is ready. Open the app to update.`, icon: path.join(__dirname, 'tray.png'), silent: true })
+  n.on('click', show); n.show()
+})
 autoUpdater.on('download-progress', p => { setUpd({ state: 'downloading', percent: Math.round(p.percent) }); if (win) win.setProgressBar(p.percent / 100) })
 autoUpdater.on('error', () => { if (upd.state === 'checking' || upd.state === 'downloading') setUpd({ state: 'error' }) })
 autoUpdater.on('update-downloaded', () => { if (win) win.setProgressBar(-1); setUpd({ state: 'installing' }); quitting = true; setTimeout(() => autoUpdater.quitAndInstall(false, true), 800) })
@@ -106,12 +113,39 @@ ipcMain.handle('upd:get', () => upd)
 ipcMain.handle('upd:check', () => { checkUpdate(true); return upd })
 ipcMain.handle('upd:install', () => { if (upd.state === 'available') { setUpd({ state: 'downloading', percent: 0 }); autoUpdater.downloadUpdate().catch(() => setUpd({ state: 'error' })) } return upd })
 
+// Chromium's camera service can crash, and the one that replaces it then lists no cameras until it is started once more
+const CAM_SERVICE = 'video_capture.mojom.VideoCaptureService'
+ipcMain.handle('cam:reset', () => {
+  const m = app.getAppMetrics().find(x => x.serviceName === CAM_SERVICE)
+  try { if (m) process.kill(m.pid) } catch { return false }
+  return !!m
+})
+app.on('child-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') console.log('process gone', d.serviceName || d.type, d.reason, d.exitCode) })
+
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+// Calls must carry on while the window is minimised, covered or hidden. Chromium and Windows otherwise slow such a window
+// right down: voice stops, then plays back fast when the window is opened, and a shared screen freezes for the others.
+for (const k of ['disable-renderer-backgrounding', 'disable-background-timer-throttling', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(k)
+// MediaFoundationD3D11VideoCapture: the camera service crashes inside Intel's graphics driver (igd10um64xe.dll) when it uses the GPU
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,UseEcoQoSForBackgroundProcess,MediaFoundationD3D11VideoCapture')
+// Windows 11 also moves a minimised app to the slow processor cores, and the watchdog task starts us below normal priority.
+// On a busy PC either one starves a call, so ask for normal treatment for every process of ours (see native/fullspeed.cs).
+try { require('os').setPriority(0) } catch {}
+const fastPids = new Set()
+function fullSpeed() {
+  const all = app.getAppMetrics().map(m => m.pid), fresh = all.filter(p => !fastPids.has(p))
+  for (const p of fastPids) if (!all.includes(p)) fastPids.delete(p)
+  if (!fresh.length) return
+  fresh.forEach(p => fastPids.add(p))
+  require('child_process').execFile(path.join(process.resourcesPath, 'fullspeed.exe'), fresh.map(String), { windowsHide: true, timeout: 15000 }, e => { if (e) console.log('full speed not set', e.code) })
+}
+if (process.platform === 'win32' && app.isPackaged) app.whenReady().then(() => { fullSpeed(); setInterval(fullSpeed, 2000) })
+
 app.whenReady().then(() => {
   installShareHandler()
   create()
   let lastChk = Date.now(); win && win.on('focus', () => { if (Date.now() - lastChk > 5 * 60 * 1000 && upd.state !== 'downloading') { lastChk = Date.now(); checkUpdate(false) } })
-  setTimeout(() => checkUpdate(false), 10000); setInterval(() => checkUpdate(false), 30 * 60 * 1000)
+  setTimeout(() => checkUpdate(false), 10000); setInterval(() => { if (upd.state !== 'downloading' && upd.state !== 'installing') checkUpdate(false) }, 10 * 60 * 1000)
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 16, height: 16 }))
   tray.setToolTip('SPR Workspace'); tray.setContextMenu(menu()); tray.on('click', show)
   if (!process.argv.includes('--hidden')) show()
@@ -134,7 +168,7 @@ async function freshen() {
     const now = (html.match(/assets\/index-[\w-]+\.js/) || [])[0]
     if (!now) return
     const old = await win.webContents.executeJavaScript(`(() => {
-      const busy = location.pathname.startsWith('/meet/') || document.querySelector('.modal-bg') || [...document.querySelectorAll('textarea,input:not([type=checkbox]):not([type=radio])')].some(i => i.value && i.type !== 'hidden')
+      const busy = location.pathname.startsWith('/meet/') || document.querySelector('.room,.modal-bg') || [...document.querySelectorAll('textarea,input:not([type=checkbox]):not([type=radio])')].some(i => i.value && i.type !== 'hidden')
       const s = document.querySelector('script[src*="assets/index-"]'); return busy || !s ? '' : s.src })()`)
     if (old && !old.endsWith(now) && !(win.isVisible() && win.isFocused())) win.webContents.reloadIgnoringCache()
   } catch {} finally { checking = false }
@@ -161,10 +195,15 @@ const tokFile = () => path.join(app.getPath('userData'), 'session.bin')
 let token = null, feed = { msg: -1, note: -1, call: -1 }, base = null, ringing = new Set(), lastPoll = 0
 function loadToken() { try { const b = fs.readFileSync(tokFile()); token = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(b) : b.toString('utf8') } catch { token = null } }
 function saveToken(t) {
-  token = t || null; feed = { msg: -1, note: -1, call: -1 }; ringing.clear()
+  if (!t || !token) { feed = { msg: -1, note: -1, call: -1 }; ringing.clear() }      // a renewed token keeps its place, so no call or message is skipped
+  token = t || null
   try { if (!t) fs.rmSync(tokFile(), { force: true }); else fs.writeFileSync(tokFile(), safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t) : Buffer.from(t)) } catch {}
 }
 ipcMain.on('auth', (_e, t) => { if (t !== token) saveToken(t) })
+// Only our own server's pages may ask for the saved sign-in
+ipcMain.handle('token', e => {
+  try { const o = new URL(e.senderFrame.url).origin; return [serverUrl(), LAN_URL].some(u => new URL(u).origin === o) ? token : null } catch { return null }
+})
 ipcMain.on('prefs', (_e, p) => { const c = readCfg(); c.ringtone = String(p && p.ringtone || 'classic'); c.msgSound = p && p.msgSound === false ? false : true; writeCfg(c) })
 async function api(pathname, opt = {}) {
   const urls = base ? [base] : [serverUrl().replace(/\/$/, ''), LAN_URL]

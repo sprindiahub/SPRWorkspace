@@ -1,7 +1,7 @@
 // The call and meeting screen. A call (meeting.instant) behaves like a phone call; a scheduled meeting has a lobby and stays open.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { api, auth, fmtClock, fmtDur, Meeting, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, toast } from '../ui'
@@ -13,7 +13,7 @@ type Sig = { id: number; from_user: number; sid: string; kind: 'offer' | 'answer
 type RMsg = { id: number; body: string; created_at: string; user_id: number; name: string }
 type Peer = {
   pc: RTCPeerConnection; uid: number; sid: string; g?: string; stream: MediaStream; queue: RTCIceCandidateInit[]; ready: boolean
-  vSender: RTCRtpSender | null; aSender: RTCRtpSender | null; born: number; lostAt: number; frames: number; framesAt: number; stalled: boolean
+  vSender: RTCRtpSender | null; aSender: RTCRtpSender | null; born: number; lostAt: number; frames: number; framesAt: number; stalled: boolean; jb: number; je: number; late: number
 }
 type PollRes = { sid: string; participants: Part[]; signals: Sig[]; messages: RMsg[]; recording_by: number | null; recording_name: string | null; cancelled: boolean; declined?: number[]; lost?: number[] }
 type CamFail = '' | 'busy' | 'blocked' | 'none' | 'stopped' | 'failed'
@@ -34,8 +34,10 @@ const readState = (s?: string | null) => { const m = /m(\d),c(\d),s(\d)/.exec(s 
 const audioWant = () => ({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(prefs.get('mic') ? { deviceId: { ideal: prefs.get('mic') } } : {}) })
 const videoWant = () => ({ width: { ideal: 1280 }, height: { ideal: 720 }, ...(prefs.get('cam') ? { deviceId: { ideal: prefs.get('cam') } } : {}) })
 
-export default function MeetingRoom({ me }: { me: User }) {
-  const { id } = useParams(), nav = useNavigate(), mid = Number(id), qs = useRef(new URLSearchParams(location.search)).current
+// Lives in the shell, not in a route, so moving to another section keeps the call, the sound and a shared screen going.
+// `mini` is the small floating window shown while the person is somewhere else in the app.
+export default function MeetingRoom({ me, id: mid, search, mini, onEnd }: { me: User; id: number; search: string; mini: boolean; onEnd: () => void }) {
+  const nav = useNavigate(), qs = useRef(new URLSearchParams(search)).current
   const audioOnly = qs.get('audio') === '1', isCall = qs.get('call') === '1', callTo = qs.get('to') || ''
   const [meeting, setMeeting] = useState<Meeting | null>(null), [phase, setPhase] = useState<'lobby' | 'in'>('lobby'), [err, setErr] = useState('')
   const [micOn, setMicOn] = useState(true), [camOn, setCamOn] = useState(!audioOnly), [camFail, setCamFail] = useState<CamFail>(''), [camBusy, setCamBusy] = useState(false), [micFail, setMicFail] = useState(false)
@@ -55,17 +57,18 @@ export default function MeetingRoom({ me }: { me: User }) {
   const recRef = useRef<{ stop: () => Promise<void>; hook: (k: string, s: MediaStream) => void; mic: (t: MediaStreamTrack | null) => void } | null>(null)
   const tick = () => bump(n => n + 1)
   // Values the polling loop reads; it outlives any single render
-  const now = useRef({ side, meeting, isCallRoom, micOn, camOn, camFail, sharing: !!sharing }); now.current = { side, meeting, isCallRoom, micOn, camOn, camFail, sharing: !!sharing }
+  const view = { side: mini ? '' : side, mini, meeting, isCallRoom, micOn, camOn, camFail, sharing: !!sharing }, now = useRef(view); now.current = view
 
   // ---------- my microphone, camera and screen
   const live = (t: MediaStreamTrack | null) => t && t.readyState === 'live' ? t : null
   const videoOut = () => live(screen.current) || live(cam.current), audioOut = () => mixed.current?.track || live(mic.current)
   const pushVideo = () => { const t = videoOut(); peers.current.forEach(p => p.vSender?.replaceTrack(t).catch(() => {})); setLocalView(t ? new MediaStream([t]) : null) }
   const pushAudio = () => { const t = audioOut(); peers.current.forEach(p => p.aSender?.replaceTrack(t).catch(() => {})); recRef.current?.mic(live(mic.current)) }
+  const camHad = useRef(false), camResets = useRef(0)
   const useCam = (t: MediaStreamTrack) => {
     if (cam.current !== t) cam.current?.stop()
-    cam.current = t; setCamFail(''); setHideWarn(false)
-    const bad = () => { if (cam.current === t) { t.stop(); cam.current = null; setCamFail('stopped'); pushVideo() } }
+    cam.current = t; camHad.current = true; camResets.current = 0; setCamFail(''); setHideWarn(false)
+    const bad = () => { if (cam.current === t) { t.stop(); cam.current = null; setCamFail('stopped'); pushVideo(); setTimeout(() => { if (!gone.current && now.current.camOn && !cam.current) openCam() }, 600) } }
     t.onended = bad
     t.onmute = () => setTimeout(() => { if (t.muted && t.readyState === 'live') bad() }, 4000)
     if (t.muted) t.onmute(new Event('mute'))
@@ -82,10 +85,24 @@ export default function MeetingRoom({ me }: { me: User }) {
   const openCam = async () => {
     if (camLock.current) return
     camLock.current = true; setCamBusy(true)
-    try {
-      const t = (await navigator.mediaDevices.getUserMedia({ video: videoWant() })).getVideoTracks()[0]
-      if (gone.current || !now.current.camOn) t.stop(); else useCam(t)
-    } catch (e) { if (!gone.current) setCamFail(whyOf(e)) }
+    for (let n = 0; ; n++) {
+      try {
+        const t = (await navigator.mediaDevices.getUserMedia({ video: videoWant() })).getVideoTracks()[0]
+        if (gone.current || !now.current.camOn) t.stop(); else useCam(t)
+        break
+      } catch (e) {
+        if (gone.current) break
+        const why = whyOf(e)
+        // After a crash of the desktop app's camera service no camera is listed until that service is restarted
+        if (why === 'none' && n < 2 && camResets.current < 5 && desk()?.camReset) {
+          camResets.current++; await desk().camReset().catch(() => {}); await new Promise(r => setTimeout(r, 900))
+          if (gone.current || !now.current.camOn) break
+          continue
+        }
+        setCamFail(why === 'none' && camHad.current ? 'stopped' : why)   // it worked a moment ago, so keep trying
+        break
+      }
+    }
     camLock.current = false; setCamBusy(false)
   }
   const openMic = async () => {
@@ -111,9 +128,15 @@ export default function MeetingRoom({ me }: { me: User }) {
     gone.current = false
     api.get<{ meeting: Meeting }>(`/meetings/${mid}`).then(r => setMeeting(r.meeting)).catch(e => setErr(e.message))
     getMedia()
-    document.body.classList.add('in-room')
-    return () => { document.body.classList.remove('in-room'); gone.current = true; stopAll() }
+    return () => { gone.current = true; stopAll() }
   }, [mid, getMedia])
+  useEffect(() => {
+    if (mini) { setDlg(''); setMore(false); setAdding(false); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); return }
+    if (side === 'chat') setUnread(0)
+    document.body.classList.add('in-room'); return () => document.body.classList.remove('in-room')
+  }, [mini])
+  // Walking away from a lobby or an error closes it. Only a call that is running or ringing stays open.
+  useEffect(() => { if (mini && (err || (phase === 'lobby' && qs.get('join') !== '1'))) { if (err) toast(err); onEnd() } }, [mini, err, phase])
   useEffect(() => { if (mic.current) mic.current.enabled = micOn }, [micOn])
   // Keep trying while another app holds the camera, and pick it up as soon as it is free
   useEffect(() => { if (!camOn || (camFail !== 'busy' && camFail !== 'stopped')) return; const t = setInterval(openCam, 7000); return () => clearInterval(t) }, [camOn, camFail])
@@ -128,7 +151,7 @@ export default function MeetingRoom({ me }: { me: User }) {
   const makePeer = (uid: number, sid: string, g?: string): Peer => {
     const key = `${uid}:${sid}`; drop(key)
     const pc = new RTCPeerConnection({ iceServers: ice.current }), t0 = Date.now()
-    const peer: Peer = { pc, uid, sid, g, stream: new MediaStream(), queue: [], ready: false, vSender: null, aSender: null, born: t0, lostAt: 0, frames: 0, framesAt: t0, stalled: false }
+    const peer: Peer = { pc, uid, sid, g, stream: new MediaStream(), queue: [], ready: false, vSender: null, aSender: null, born: t0, lostAt: 0, frames: 0, framesAt: t0, stalled: false, jb: 0, je: 0, late: 0 }
     pc.onicecandidate = e => { if (e.candidate) send(uid, 'ice', { ...e.candidate.toJSON(), g: peer.g }) }
     pc.ontrack = e => { peer.stream = new MediaStream(pc.getReceivers().map(r => r.track).filter(Boolean)); e.track.onmute = e.track.onunmute = tick; tick() }
     pc.onconnectionstatechange = () => { const s = pc.connectionState; if (s === 'connected') { peer.lostAt = 0; peer.framesAt = Date.now() } else if (!peer.lostAt && (s === 'disconnected' || s === 'failed' || s === 'closed')) peer.lostAt = Date.now(); tick() }
@@ -187,12 +210,18 @@ export default function MeetingRoom({ me }: { me: User }) {
         missing.current.delete(key)
         const s = pr.pc.connectionState
         if (s === 'connected') {
-          let n = 0; try { (await pr.pc.getStats()).forEach((r: any) => { if (r.type === 'inbound-rtp' && r.kind === 'video') n += r.framesDecoded || 0 }) } catch { /* closing */ }
+          let n = 0; try { (await pr.pc.getStats()).forEach((r: any) => {
+            if (r.type !== 'inbound-rtp') return
+            if (r.kind === 'video') { n += r.framesDecoded || 0; return }
+            const jb = r.jitterBufferDelay || 0, je = r.jitterBufferEmittedCount || 0, wait = je > pr.je ? (jb - pr.jb) / (je - pr.je) : 0   // seconds the voice is held back
+            pr.jb = jb; pr.je = je
+            if (wait < 0.8) pr.late = 0; else if (!pr.late) pr.late = t
+          }) } catch { /* closing */ }
           const sends = !!st && (st.cam === 1 || st.screen)
           if (n !== pr.frames || !sends || document.hidden) { if (pr.stalled) tick(); pr.frames = n; pr.framesAt = t; pr.stalled = false }
           else if (t - pr.framesAt > 5000 && !(st!.screen && n > 0)) { if (!pr.stalled) { pr.stalled = true; tick() } }   // a still screen sends few frames, and that is fine
           still = pr.stalled && t - pr.framesAt > 8000
-          bad = still
+          bad = still || (pr.late > 0 && t - pr.late > 4000 && t - pr.born > 20000)   // a long hiccup can leave the voice seconds behind: start afresh
           if (!bad && t - pr.born > 20000) tries.current.delete(`${p.id}`)
         } else bad = s === 'failed' || s === 'closed' || (s === 'disconnected' ? t - pr.lostAt > 5000 : t - pr.born > 12000)
       }
@@ -272,7 +301,8 @@ export default function MeetingRoom({ me }: { me: User }) {
     peers.current.forEach((_, k) => drop(k)); stopAll()
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     await api.post(`/meetings/${mid}/leave`).catch(() => {})
-    const n = now.current; nav(n.meeting?.chat_id ? '/chat/' + n.meeting.chat_id : n.isCallRoom ? '/calls' : '/calendar', { replace: true })
+    const n = now.current; if (!n.mini) nav(n.meeting?.chat_id ? '/chat/' + n.meeting.chat_id : n.isCallRoom ? '/calls' : '/calendar', { replace: true })
+    onEnd()
   }
   useEffect(() => {
     const bye = () => { if (alive.current) fetch(`/api/meetings/${mid}/leave`, { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + auth.token() } }).catch(() => {}) }
@@ -399,10 +429,10 @@ export default function MeetingRoom({ me }: { me: User }) {
 
   const keys = useRef<(k: string) => void>(() => {}); keys.current = k => { k === 'm' ? toggleMic() : toggleCam() }
   useEffect(() => {
-    if (phase !== 'in') return
+    if (phase !== 'in' || mini) return
     const h = (e: KeyboardEvent) => { const k = e.key.toLowerCase(); if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || (k !== 'm' && k !== 'v') || (e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable],[role=dialog]')) return; e.preventDefault(); keys.current(k) }
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h)
-  }, [phase])
+  }, [phase, mini])
   // Gold ring around whoever is speaking. Set on the element directly, so the page is not redrawn four times a second.
   useEffect(() => {
     if (phase !== 'in') return
@@ -432,17 +462,27 @@ export default function MeetingRoom({ me }: { me: User }) {
     <button className={'rbtn ' + (p.cls || '')} onClick={p.onClick} aria-label={p.aria} aria-pressed={p.pressed} title={p.tip || p.aria} disabled={p.disabled}><span className="ico"><Icon n={p.n} size={21} />{!!p.badge && <em>{p.badge}</em>}</span><small>{p.label}</small></button>
   const micCtl = Ctl({ n: lab(micOn && !micFail, 'mic', 'micoff'), label: 'Mic', aria: lab(micOn && !micFail, 'Mute', 'Unmute'), tip: lab(micOn && !micFail, 'Mute (M)', 'Unmute (M)'), cls: lab(micOn && !micFail, '', 'off'), onClick: toggleMic })
   const camCtl = Ctl({ n: lab(sendingCam, 'video', 'videooff'), label: 'Camera', aria: lab(sendingCam, 'Turn camera off', 'Turn camera on'), tip: lab(sendingCam, 'Turn camera off (V)', 'Turn camera on (V)'), cls: lab(sendingCam, '', 'off'), disabled: camBusy && !sendingCam, onClick: toggleCam })
+  // ---------- the small window: drag it by its top edge, press it to come back
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null), grab = useRef<{ x: number; y: number } | null>(null)
+  const back = () => nav('/meet/' + mid)
+  const drag = {
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => { if ((e.target as HTMLElement).closest('button')) return; const r = roomEl.current!.getBoundingClientRect(); grab.current = { x: e.clientX - r.left, y: e.clientY - r.top }; e.currentTarget.setPointerCapture(e.pointerId) },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => { const g = grab.current, r = roomEl.current; if (g && r) setAt({ left: Math.max(4, Math.min(innerWidth - r.offsetWidth - 4, e.clientX - g.x)), top: Math.max(4, Math.min(innerHeight - r.offsetHeight - 4, e.clientY - g.y)) }) },
+    onPointerUp: () => { grab.current = null }, onPointerCancel: () => { grab.current = null },
+  }
+  const miniTop = (sub: string) => <header className="room-top" {...drag}><div className="rt-name"><b>{callTo || title}</b><span>{sub}</span></div>
+    <button className="icon-btn" onClick={back} aria-label={`Return to the ${word}`} title={`Return to the ${word}`}><Icon n="expand" size={17} /></button></header>
   const banner = warn && <div className="rbanner" role="alert"><Icon n={micFail && !camFail ? 'micoff' : 'videooff'} size={18} /><span>{warn}</span>
     <button onClick={() => { if (camOn && camFail) openCam(); if (micFail) openMic().then(ok => ok && setMicOn(true)) }} disabled={camBusy}>{camBusy ? 'Trying…' : 'Try again'}</button><button className="icon-btn" aria-label="Hide this message" onClick={() => setHideWarn(true)}><Icon n="x" size={16} /></button></div>
-  const wrap = (cls: string, body: any) => createPortal(<div ref={roomEl} className={'room ' + cls}>{body}{dlg === 'share' && <ShareDialog load={() => desk().screen.sources()} onShare={startShare} onClose={() => setDlg('')} />}{dlg === 'devices' && <DeviceDialog out={'setSinkId' in HTMLMediaElement.prototype} onPick={pickDevice} onClose={() => setDlg('')} />}</div>, document.body)
+  const wrap = (cls: string, body: any) => createPortal(<div ref={roomEl} className={'room ' + cls + (mini ? ' mini' : '')} style={mini && at ? { ...at, right: 'auto', bottom: 'auto' } : undefined} role={mini ? 'region' : undefined} aria-label={mini ? `Current ${word}` : undefined}>{body}{dlg === 'share' && <ShareDialog load={() => desk().screen.sources()} onShare={startShare} onClose={() => setDlg('')} />}{dlg === 'devices' && <DeviceDialog out={'setSinkId' in HTMLMediaElement.prototype} onPick={pickDevice} onClose={() => setDlg('')} />}</div>, document.body)
 
   if (err) return wrap('lobby', <div className="lobby-card"><h2>{/ended/i.test(err) ? 'Call ended' : isCallRoom ? 'Call' : 'Could not open this'}</h2><p className="muted">{err}</p><div className="acts"><button className="btn" onClick={() => nav(isCallRoom ? '/calls' : '/calendar')}>{isCallRoom ? 'Back to calls' : 'Back to calendar'}</button></div></div>)
 
   if (calling) return wrap('calling', <>
-    {banner}
-    <div className="ring-stage"><div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo || title, pastel_color: '#f3dfb0' } as any} size={128} /></div>
+    {mini ? miniTop(declined ? 'Declined your call' : noAnswer ? 'No answer' : 'Calling…') : banner}
+    <div className="ring-stage"><div className={'call-ava' + (noAnswer ? '' : ' pulse')}><Ava p={{ name: callTo || title, pastel_color: '#f3dfb0' } as any} size={mini ? 64 : 128} /></div>
       <h1>{callTo || title}</h1><p role="status">{declined ? 'Declined your call' : noAnswer ? 'No answer' : media === 'idle' ? 'Starting the call…' : 'Calling…'}</p></div>
-    {mine.on && <div className="ring-self"><Tile t={mine} size={56} cls="" out={out} /></div>}
+    {mine.on && !mini && <div className="ring-self"><Tile t={mine} size={56} cls="" out={out} /></div>}
     <div className="room-bar">{!noAnswer && <>{micCtl}{camCtl}</>}{Ctl({ n: 'hangup', label: noAnswer ? 'Close' : 'Cancel', aria: noAnswer ? 'Close' : 'Cancel call', cls: 'end', onClick: leave })}</div></>)
 
   if (phase === 'lobby') return wrap('lobby', autoJoin.current || isCallRoom && qs.get('join') === '1' ? <div className="ring-stage"><div className="call-ava pulse"><Ava p={{ name: title, pastel_color: '#f3dfb0' } as any} size={112} /></div><h1>{title}</h1><p role="status">Connecting…</p></div> : <div className="lobby-card">
@@ -457,21 +497,22 @@ export default function MeetingRoom({ me }: { me: User }) {
 
   const draw = (t: TileData, cls: string, size: number) => <Tile key={t.key} t={t} cls={cls} size={size} out={out} pinned={pin === t.key} onPin={n > 2 || (!t.local && pin) ? () => setPin(pin === t.key ? '' : t.key) : undefined} />
   return wrap('', <>
-    <header className="room-top">
+    {mini ? miniTop(sharing ? `${fmtDur(secs)}, you are sharing` : fmtDur(secs)) : <header className="room-top">
+      <button className="rt-add rt-back" onClick={() => nav(meeting?.chat_id ? '/chat/' + meeting.chat_id : '/chat')} title={`Use the rest of the app. The ${word} continues in a small window`} aria-label={`Back to the app, the ${word} continues`}><Icon n="back" size={18} /><span>Back to app</span></button>
       <div className="rt-name"><b>{title}</b><span>{fmtDur(secs)}{n > 2 || !isCallRoom ? `, ${n} ${n === 1 ? 'person' : 'people'}` : ''}</span></div>
       {recBy && <span className="recbadge"><i /> {recBy === me.id ? 'You are recording' : `${recName || 'Someone'} is recording`}</span>}
       <button className="rt-add" onClick={() => { setSide('people'); setAdding(true) }} aria-label="Add people"><Icon n="userplus" size={18} /><span>Add people</span></button>
-    </header>
-    {sharing && <div className="rshare" role="status"><Icon n="screen" size={18} /><span>You are sharing {sharing === 'your screen' ? sharing : <b>{sharing}</b>}. Everyone in the {word} can see it.</span><button onClick={stopShare}>Stop sharing</button></div>}
-    {offline ? <div className="rbanner" role="alert"><Icon n="refresh" size={18} /><span>Your internet connection dropped. Trying to get you back…</span></div> : banner}
-    <div className="room-main">
+    </header>}
+    {sharing && !mini && <div className="rshare" role="status"><Icon n="screen" size={18} /><span>You are sharing {sharing === 'your screen' ? sharing : <b>{sharing}</b>}. Everyone in the {word} can see it.</span><button onClick={stopShare}>Stop sharing</button></div>}
+    {mini ? null : offline ? <div className="rbanner" role="alert"><Icon n="refresh" size={18} /><span>Your internet connection dropped. Trying to get you back…</span></div> : banner}
+    <div className="room-main" onClick={mini ? back : undefined}>
       <div className={'room-stage ' + (pip ? 'pip' : focus ? 'focus' : 'g' + Math.min(n, 9))} data-n={n}>
         {n === 1 && <div className="ring-stage">{lostName ? <><div className="call-ava pulse"><Ava p={{ name: lostName, pastel_color: '#f3dfb0' } as any} size={112} /></div><h1>{lostName}</h1><p role="status">Lost connection. Waiting for them to come back…</p></>
           : <><h1>{isCallRoom ? 'Waiting for others' : 'You are the first one here'}</h1><p>{isCallRoom ? 'They will appear here when they answer.' : 'Others will appear here as they join. Use Add people to ask someone in now.'}</p></>}</div>}
         {focus ? <>{draw(focus, 'main', 120)}<div className="strip">{tiles.filter(t => t !== focus).map(t => draw(t, '', 48))}</div></>
           : tiles.map(t => draw(t, pip ? (t.local ? 'self' : 'main') : '', pip ? (t.local ? 48 : 144) : n > 4 ? 72 : 96))}
       </div>
-      {side && <aside className="room-side" aria-label={side === 'chat' ? 'Chat' : 'People'}>
+      {side && !mini && <aside className="room-side" aria-label={side === 'chat' ? 'Chat' : 'People'}>
         <div className="info-top"><h3>{side === 'chat' ? (isCallRoom ? 'Call chat' : 'Meeting chat') : adding ? 'Add people' : 'People'}</h3><button className="icon-btn" aria-label="Close" onClick={() => { setSide(''); setAdding(false) }}><Icon n="x" size={18} /></button></div>
         {side === 'people' ? <div className="plist">
           {!adding ? <>{parts.map(p => { const st = p.id === me.id ? { mic: micOn && !micFail } : readState(p.state); return <div key={p.id} className="prow"><Ava p={p} size={36} /><span><b>{p.name}{p.id === me.id && ' (you)'}</b><small>{p.title || 'User'}</small></span>{st && !st.mic && <Icon n="micoff" size={16} />}</div> })}
@@ -489,15 +530,15 @@ export default function MeetingRoom({ me }: { me: User }) {
     </div>
     <div className="room-bar">
       {micCtl}{camCtl}
-      {canShare() && Ctl({ n: 'screen', label: sharing ? 'Stop' : 'Share', aria: 'Share screen', tip: sharing ? 'Stop sharing' : 'Share your screen', cls: sharing ? 'on' : '', pressed: !!sharing, onClick: share })}
-      <i className="sep" />
+      {canShare() && (!mini || sharing) && Ctl({ n: 'screen', label: sharing ? 'Stop' : 'Share', aria: 'Share screen', tip: sharing ? 'Stop sharing' : 'Share your screen', cls: sharing ? 'on' : '', pressed: !!sharing, onClick: share })}
+      {!mini && <><i className="sep" />
       {Ctl({ n: 'chat', label: 'Chat', aria: 'Chat', cls: side === 'chat' ? 'on' : '', badge: unread, pressed: side === 'chat', onClick: () => openSide('chat') })}
       {Ctl({ n: 'users', label: 'People', aria: 'People', cls: side === 'people' ? 'on' : '', pressed: side === 'people', onClick: () => openSide('people') })}
       <div className="rmore">{Ctl({ n: recording ? 'record' : 'more', label: 'More', aria: 'More', cls: recording ? 'rec' : more ? 'on' : '', onClick: () => setMore(m => !m) })}
         {more && <><div className="rmore-bg" onClick={() => setMore(false)} /><div className="rmenu" role="menu">
           <button role="menuitem" disabled={saving || (!!recBy && recBy !== me.id)} onClick={toggleRec}><Icon n={recording ? 'stop' : 'record'} size={18} /><span>{recording ? 'Stop recording' : 'Record'}{recBy && recBy !== me.id && <small>{recName} is recording</small>}</span></button>
           <button role="menuitem" onClick={() => { setMore(false); setDlg('devices') }}><Icon n="settings" size={18} /><span>Camera, mic and speaker</span></button>
-          {document.fullscreenEnabled && <button role="menuitem" onClick={() => { setMore(false); fullscreen() }}><Icon n="expand" size={18} /><span>{full ? 'Exit full screen' : 'Full screen'}</span></button>}</div></>}</div>
+          {document.fullscreenEnabled && <button role="menuitem" onClick={() => { setMore(false); fullscreen() }}><Icon n="expand" size={18} /><span>{full ? 'Exit full screen' : 'Full screen'}</span></button>}</div></>}</div></>}
       {Ctl({ n: 'hangup', label: 'Leave', aria: 'Leave', cls: 'end', disabled: saving, onClick: leave })}
     </div>
     {saving && <div className="room-saving" role="status">Saving the recording…</div>}

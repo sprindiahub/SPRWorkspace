@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, Dept, fmtDT, PASTELS, roleLabel, User } from '../api'
 import { Icon } from '../icons'
 import { Ava, Err, isOnline, Modal, toast } from '../ui'
+import MailSetup from './MailSetup'
 
 type Row = User & { created_at?: string }
 const blank = { id: 0, name: '', username: '', email: '', password: '', role: 'user', title: '', department_id: '', pastel_color: PASTELS[0], is_active: true, send_welcome: true }
@@ -43,7 +44,7 @@ function People({ me }: { me: User }) {
   const list = users.filter(u => (u.name + u.username + (u.email || '') + (u.title || '')).toLowerCase().includes(term.toLowerCase()))
   const dn = (id?: number | null) => depts.find(d => d.id === id)?.name || '—'
   return <>
-    <div className="page-head"><div><h1>People</h1><p className="sub">Add people by e-mail, set usernames and passwords, and control access.</p></div>
+    <div className="page-head"><div><h1>People</h1><p className="sub">Anyone with a company e-mail can sign in by code and appears here. You can also add people, set passwords and control access.</p></div>
       <div className="actions"><input type="search" placeholder="Search people" value={term} onChange={e => setTerm(e.target.value)} /><button className="btn" onClick={() => setEdit(blank)}><Icon n="plus" size={16} /> Add person</button></div></div>
     <div className="card flush"><div className="scroll"><table className="stack"><thead><tr><th>Person</th><th>E-mail</th><th>Username</th><th>Department</th><th>Access</th><th>Status</th><th /></tr></thead>
       <tbody>{list.map(u => <tr key={u.id}>
@@ -93,9 +94,9 @@ function Audit() {
 }
 
 export default function Admin({ me }: { me: User }) {
-  const [tab, setTab] = useState<'people' | 'departments' | 'audit'>('people')
+  const [tab, setTab] = useState<'people' | 'departments' | 'mail' | 'audit'>('people')
   return <div className="page">
-    <div className="chiprow" style={{ marginBottom: 16 }}>{([['people', 'People'], ['departments', 'Departments'], ['audit', 'Audit log']] as const).map(([k, l]) => <button key={k} className={'fchip' + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{l}</button>)}</div>
-    {tab === 'people' ? <People me={me} /> : tab === 'departments' ? <Departments /> : <Audit />}
+    <div className="chiprow" style={{ marginBottom: 16 }}>{([['people', 'People'], ['departments', 'Departments'], ['mail', 'Sign-in email'], ['audit', 'Audit log']] as const).map(([k, l]) => <button key={k} className={'fchip' + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{l}</button>)}</div>
+    {tab === 'people' ? <People me={me} /> : tab === 'departments' ? <Departments /> : tab === 'mail' ? <MailSetup me={me} /> : <Audit />}
   </div>
 }

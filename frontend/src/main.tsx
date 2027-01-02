@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
+import { flushSync } from 'react-dom'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, auth, isSA, roleLabel, User } from './api'
 import { Icon } from './icons'
 import { Ava, Err, Toaster, setPhotos, toast, useEscape } from './ui'
 import Command, { Shortcuts } from './Command'
+import Login from './pages/Login'
 import Profile from './pages/Profile'
 import Dashboard from './pages/Dashboard'
 import Workspace from './pages/Workspace'
@@ -18,8 +20,8 @@ import MeetingRoom from './pages/MeetingRoom'
 import IncomingCall from './IncomingCall'
 import Prefs, { statusColor, pushPrefs, STATUSES } from './Prefs'
 import CallsPage from './pages/Calls'
-import { UpdateButton, UpdatePanel, useUpdate } from './Updater'
-import { enablePush } from './push'
+import { UpdateButton, UpdateCard, UpdatePanel, useUpdate } from './Updater'
+import { enablePush, saveToken } from './push'
 import './styles.css'
 
 let deferredInstall: any = null
@@ -30,24 +32,6 @@ const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
 
 const dark0 = localStorage.getItem('spr_dark') !== '0'
 document.documentElement.dataset.theme = dark0 ? 'dark' : 'light'
-
-function Login({ onIn }: { onIn: (u: User) => void }) {
-  const [username, setU] = useState(''), [password, setP] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
-  const go = async (e: React.FormEvent) => {
-    e.preventDefault(); setBusy(true); setErr('')
-    try { const r = await api.post<{ token: string; user: User }>('/auth/login', { username, password }); auth.set(r.token, r.user); onIn(r.user) }
-    catch (x: any) { setErr(x.message) } finally { setBusy(false) }
-  }
-  return <div className="login">
-    <div className="login-art"><img className="logo-img big" src="/spr_logo_white.png" alt="SPR" /><h1>SPR Workspace</h1><p>Chat, teams and tasks for the whole organisation, in one secure in-office workspace.</p></div>
-    <form className="login-card" onSubmit={go}>
-      <div><h1 style={{ fontSize: 22 }}>Welcome back</h1><p className="mute">Sign in with your username</p></div>
-      <Err e={err} />
-      <label>Username<input value={username} autoCapitalize="none" autoCorrect="off" onChange={e => setU(e.target.value)} autoComplete="username" /></label>
-      <label>Password<input type="password" value={password} onChange={e => setP(e.target.value)} autoComplete="current-password" /></label>
-      <button className="btn" disabled={busy || !username || !password}>{busy ? 'Signing in…' : 'Sign in'}</button>
-    </form></div>
-}
 
 function TasksBar() {
   const items: [string, string][] = [['/tasks', 'Overview'], ['/workspace', 'Task board'], ['/archive', 'Archive']]
@@ -131,7 +115,10 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
   const turnOn = async () => setPushState(await enablePush(true))
   const install = async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null } else alert(isIOS ? 'To add to your home screen: tap Share in Safari, then "Add to Home Screen".' : 'To add to your home screen: open the browser menu and choose "Install app" or "Add to Home screen".') }
   const flip = () => { const d = !dark; setDark(d); localStorage.setItem('spr_dark', d ? '1' : '0'); document.documentElement.dataset.theme = d ? 'dark' : 'light' }
-  const out = () => { (window as any).sprDesktop?.auth?.(''); auth.clear(); onOut(); nav('/') }
+  const out = () => { flushSync(() => setCall(null)); (window as any).sprDesktop?.auth?.(''); auth.clear(); onOut(); nav('/') }
+  // The call outlives its page: leaving /meet/… keeps it running in a small window until someone hangs up.
+  const meetId = Number(/^\/meet\/(\d+)/.exec(loc.pathname)?.[1] || 0), [call, setCall] = useState<{ id: number; search: string } | null>(null)
+  useEffect(() => { if (meetId) setCall(c => c?.id === meetId ? c : { id: meetId, search: loc.search }) }, [loc.key])
   const full = /^\/(chat|teams|calendar|calls)/.test(loc.pathname)
   const task = /^\/(tasks|workspace|archive)/.test(loc.pathname)
   const item = (to: string, label: string, icon: string, badge?: number) =>
@@ -159,6 +146,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
       {hasDesk && <a className="ri" title="Download the Windows desktop app" href="/downloads/desktop" download><Icon n="install" size={20} />Desktop</a>}
       <UpdateButton u={upd} onOpen={() => setShowUpd(true)} />
     </aside>
+    {!showUpd && !call && !meetId && <UpdateCard u={upd} />}
     {showUpd && upd && <UpdatePanel u={upd} onClose={() => setShowUpd(false)} />}
     {find && <Command me={user} onClose={() => setFind(false)} onKeys={() => setKeys(true)} onPrefs={() => setShowPrefs(true)} onFlip={flip} />}
     {keys && <Shortcuts onClose={() => setKeys(false)} />}
@@ -177,7 +165,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
         <Route path="/calendar" element={<CalendarPage me={user} />} />
         <Route path="/calendar/:id" element={<CalendarPage me={user} />} />
         <Route path="/calls" element={<CallsPage me={user} />} />
-        <Route path="/meet/:id" element={<MeetingRoom me={user} />} />
+        <Route path="/meet/:id" element={null} />
         <Route path="/tasks" element={<Dashboard />} />
         <Route path="/workspace" element={<Workspace user={user} />} />
         <Route path="/workspace/:id" element={<Workspace user={user} />} />
@@ -187,6 +175,7 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
         <Route path="*" element={<Navigate to="/" />} />
       </Routes>
     </main>
+    {call && <MeetingRoom key={call.id} me={user} id={call.id} search={call.search} mini={meetId !== call.id} onEnd={() => setCall(c => c?.id === call.id ? null : c)} />}
     <nav className="tabbar">
       <NavLink to="/chat"><span><Icon n="chat" size={22} />{!!chatUnread && <em>{chatUnread > 99 ? '99+' : chatUnread}</em>}</span>Chat</NavLink>
       <NavLink to="/calendar"><span><Icon n="calendar" size={22} /></span>Calendar</NavLink>
@@ -213,8 +202,28 @@ function Shell({ user, onOut, onUser }: { user: User; onOut: () => void; onUser:
 }
 
 function App() {
-  const [user, setUser] = useState<User | null>(auth.token() ? auth.user() : null)
-  useEffect(() => { if (user) api.get<{ user: User }>('/auth/me').then(r => setUser(r.user)).catch(() => {}) }, [])
+  const desk = (window as any).sprDesktop
+  const [user, setUser] = useState<User | null>(auth.token() ? auth.user() : null), [wait, setWait] = useState(!user && !!desk?.token)
+  // The desktop app remembers the sign-in too, so moving between the public and the office address does not ask again
+  useEffect(() => {
+    if (!wait) return
+    (async () => {
+      const t = await desk.token(); if (!t) return
+      const r = await fetch('/api/auth/me', { headers: { Authorization: 'Bearer ' + t } })
+      if (r.ok) { const d = await r.json(); auth.set(d.token || t, d.user); setUser(d.user) } else if (r.status === 401) desk.auth('')
+    })().catch(() => {}).finally(() => setWait(false))
+  }, [])
+  // Staying signed in: the server hands out a fresh token once a day to whoever is using the app
+  const id = user?.id
+  useEffect(() => {
+    if (!id) return
+    const renew = () => api.get<{ user: User; token: string | null }>('/auth/me').then(r => {
+      if (r.token && auth.token()) { auth.set(r.token, r.user); desk?.auth?.(r.token); if (!desk) saveToken() }
+      setUser(u => u && r.user)
+    }).catch(() => {})
+    renew(); const t = setInterval(renew, 6 * 3600e3); return () => clearInterval(t)
+  }, [id])
+  if (wait) return null
   return <BrowserRouter>{user ? <Shell user={user} onOut={() => setUser(null)} onUser={setUser} /> : <Login onIn={setUser} />}</BrowserRouter>
 }
 ReactDOM.createRoot(document.getElementById('root')!).render(<App />)

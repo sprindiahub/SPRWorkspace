@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -433,6 +434,143 @@ c, _ = call("GET", "/api/auth/me", G)
 t("removed user is signed out", c in (401, 403), c)
 c, _ = call("DELETE", f"/api/users/{SA['id']}", sa)
 t("super admin cannot delete self", c in (400, 403), c)
+
+# ------------------------------------------------------------ sign in with an e-mail code
+import base64
+import re
+import socketserver
+from http.server import BaseHTTPRequestHandler, HTTPServer
+MAILS, MS = [], {"mail": 202, "token": 200}
+
+
+class FakeMs(BaseHTTPRequestHandler):
+    """Stands in for Microsoft 365: hands out a token and keeps the mails."""
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.endswith("/token"):
+            code, out = MS["token"], {"access_token": "t", "expires_in": 3600}
+        else:
+            code, out = MS["mail"], {}
+            if code == 202:
+                MAILS.append({"from": self.path.split("/")[3], **json.loads(raw)["message"]})
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(json.dumps(out).encode())
+
+    def log_message(self, *a):
+        pass
+
+
+class FakeSmtp(socketserver.StreamRequestHandler):
+    def handle(self):
+        say = lambda v: self.wfile.write(v.encode() + b"\r\n")
+        say("220 test")
+        while line := self.rfile.readline():
+            w = line.decode().strip().upper()
+            if w == "DATA":
+                say("354 go")
+                body = b""
+                while (x := self.rfile.readline()) != b".\r\n":
+                    body += x
+                MAILS.append({"raw": body.decode()})
+                say("250 ok")
+            elif w.startswith("RCPT") and "REFUSED@" in w:
+                say("550 blocked")
+            elif w == "QUIT":
+                say("221 bye")
+                return
+            else:
+                say("250 ok")
+
+
+ms = HTTPServer(("127.0.0.1", int(os.environ["FAKE_MS"])), FakeMs)
+smtp = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeSmtp)
+smtp.daemon_threads = True
+for s_ in (ms, smtp):
+    threading.Thread(target=s_.serve_forever, daemon=True).start()
+
+o = want("code sign-in off before mail is set up", 200, "GET", "/api/auth/options")
+t("both company domains listed, mail off", o == {"email": False, "domains": ["sprindia.com", "sprrg.com"]}, o)
+want("no code without mail", 503, "POST", "/api/auth/code", body={"email": "new.person@sprindia.com"})
+GRAPH = {"mode": "graph", "sender": "no-reply@sprindia.com", "tenant": "ten-1", "client_id": "cli-1", "secret": "s3cret-value"}
+want("user cannot read mail settings", 403, "GET", "/api/admin/mail", P)
+want("user cannot change mail settings", 403, "PUT", "/api/admin/mail", P, GRAPH)
+want("user cannot send a test", 403, "POST", "/api/admin/mail/test", P, {"email": "a.b@sprindia.com"})
+want("secret needed", 400, "PUT", "/api/admin/mail", sa, {**GRAPH, "secret": None})
+want("sender must be an address", 400, "PUT", "/api/admin/mail", sa, {**GRAPH, "sender": "x\r\nBcc: a@b.com"})
+want("save mail settings", 200, "PUT", "/api/admin/mail", sa, GRAPH)
+o = want("read mail settings", 200, "GET", "/api/admin/mail", sa)
+t("secret never comes back", o["has_secret"] and "s3cret" not in json.dumps(o), o)
+want("keep the secret when only the sender changes", 200, "PUT", "/api/admin/mail", sa, {**GRAPH, "secret": None, "sender": "codes@sprindia.com"})
+want("saved secret is not reused for another server", 400, "PUT", "/api/admin/mail", sa, {"mode": "smtp", "sender": "a@sprindia.com", "host": "evil.example", "user": "a"})
+want("test mail", 200, "POST", "/api/admin/mail/test", sa, {"email": "it.desk@sprindia.com"})
+t("test mail arrives from the sender", MAILS[-1]["from"] in ("codes@sprindia.com", "codes%40sprindia.com"), MAILS[-1])
+for bad_mail in ("x@gmail.com", "x@sprindia.com.evil.com", "x@evilsprindia.com", "x@mail.sprindia.com", "x@sprindia.co", "x@gmail.com@sprindia.com", "sprindia.com", "@sprindia.com",
+                 "a b@sprindia.com", "x@sprindia.com\nBcc: y@gmail.com", "x,y@gmail.com;z@sprindia.com", "x+1@sprindia.com", "<x>@sprindia.com", "x@sprindi\u0430.com", ""):
+    n0 = len(MAILS)
+    want(f"refused address {bad_mail!r}", 400, "POST", "/api/auth/code", body={"email": bad_mail})
+    t("nothing mailed", len(MAILS) == n0)
+
+
+def code_for(mail):
+    want("ask for a code", 200, "POST", "/api/auth/code", body={"email": mail})
+    m_ = MAILS[-1]
+    t("code goes only to that address", [r["emailAddress"]["address"] for r in m_["toRecipients"]] == [mail.strip().lower()], m_["toRecipients"])
+    return re.search(r"\b(\d{6})\b", m_["subject"]).group(1)
+
+
+def check(mail, code_):
+    return call("POST", "/api/auth/code/verify", None, {"email": mail, "code": code_})
+
+
+k = code_for(" New.Person@SPRindia.com ")
+want("second code must wait", 429, "POST", "/api/auth/code", body={"email": "new.person@sprindia.com"})
+wrong = f"{(int(k) + 1) % 10 ** 6:06d}"
+t("wrong code refused", check("new.person@sprindia.com", wrong)[0] == 400)
+t("code of another person refused", check("other.person@sprindia.com", k)[0] == 400)
+c, o = check("new.person@sprindia.com", k)
+t("first sign-in creates the account", c == 200 and o.get("new") and o["user"]["role"] == "user" and o["user"]["name"] == "New Person" and o["user"]["username"] == "new.person", o)
+NEW = o.get("token")
+want("new account works", 200, "GET", "/api/chats", NEW)
+want("new account is not an admin", 403, "GET", "/api/admin/mail", NEW)
+t("code works once", check("new.person@sprindia.com", k)[0] == 400)
+t("no password sign-in for it", call("POST", "/api/auth/login", None, {"username": "new.person", "password": "!"})[0] == 401)
+k = code_for("new.person@sprrg.com")
+c, o = check("new.person@sprrg.com", k)
+t("same name at the other company is a separate person", c == 200 and o["new"] and o["user"]["username"] == "new.person2", o)
+k = code_for("lock.me@sprrg.com")
+wrong = f"{(int(k) + 1) % 10 ** 6:06d}"
+t("five wrong tries refused", all(check("lock.me@sprrg.com", wrong)[0] == 400 for _ in range(5)))
+t("then even the right code is refused", check("lock.me@sprrg.com", k)[0] == 400)
+want("give arun a company address", 200, "PUT", f"/api/users/{uid['arun.k']}", sa, {"name": "Arun K", "username": "arun.k", "email": "Arun.K@sprindia.com", "role": "user", "pastel_color": "#FFDFD3", "is_active": True})
+k = code_for("arun.k@sprindia.com")
+c, o = check("arun.k@sprindia.com", k)
+t("existing person keeps their account", c == 200 and not o["new"] and o["user"]["id"] == uid["arun.k"], o)
+me_ = want("me", 200, "GET", "/api/auth/me", o["token"])
+t("no new token on the first day", me_["token"] is None, me_)
+pay = json.loads(base64.urlsafe_b64decode(o["token"].split(".")[1] + "=="))
+t("signed in for 90 days", pay["exp"] - pay["iat"] == 90 * 86400, pay)
+import jwt
+old = jwt.encode({**pay, "iat": pay["iat"] - 2 * 86400}, os.environ["JWT_SECRET"], algorithm="HS256")
+me_ = want("me with a two day old sign-in", 200, "GET", "/api/auth/me", old)
+t("renewed token works", bool(me_["token"]) and call("GET", "/api/chats", me_["token"])[0] == 200, me_)
+before = jwt.encode({"sub": "arun.k", "tv": pay["tv"], "exp": pay["exp"]}, os.environ["JWT_SECRET"], algorithm="HS256")
+t("sign-in from before the update is kept and renewed", bool(want("old style token", 200, "GET", "/api/auth/me", before)["token"]))
+want("turn the account off", 200, "PUT", f"/api/users/{uid['arun.k']}", sa, {"name": "Arun K", "username": "arun.k", "email": "arun.k@sprindia.com", "role": "user", "pastel_color": "#FFDFD3", "is_active": False})
+want("sign-in ends at once", 401, "GET", "/api/auth/me", me_["token"])
+MS["mail"] = 403
+want("mail refused is reported", 502, "POST", "/api/auth/code", body={"email": "fail.one@sprindia.com"})
+c, o = call("POST", "/api/admin/mail/test", sa, {"email": "it.desk@sprindia.com"})
+t("test names the missing permission", c == 400 and "Mail.Send" in str(o), o)
+MS["mail"] = 202
+code_for("fail.one@sprindia.com")
+want("office relay saved", 200, "PUT", "/api/admin/mail", sa, {"mode": "smtp", "sender": "codes@sprindia.com", "host": "127.0.0.1", "port": smtp.server_address[1], "security": ""})
+want("code through the relay", 200, "POST", "/api/auth/code", body={"email": "relay.one@sprrg.com"})
+k = re.search(r"Subject: (\d{6}) ", MAILS[-1]["raw"]).group(1)
+t("relay code signs in", check("relay.one@sprrg.com", k)[0] == 200)
+want("relay refusal is reported", 502, "POST", "/api/auth/code", body={"email": "refused@sprrg.com"})
+want("turn mail off", 200, "DELETE", "/api/admin/mail", sa)
+t("code sign-in off again", want("options", 200, "GET", "/api/auth/options")["email"] is False)
 
 print(f"\n{ok} passed, {len(bad)} failed")
 sys.exit(bool(bad))

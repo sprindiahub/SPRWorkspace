@@ -22,7 +22,8 @@ import mailer
 from db import audit, insert, q, q1, x
 
 JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
-JWT_HOURS = int(os.getenv("JWT_HOURS", "12"))
+SESSION_DAYS = int(os.getenv("SESSION_DAYS", "90"))      # renewed while the app is used, so people stay signed in
+NO_PASSWORD = "!"                                        # accounts made by an e-mail code have no password until the Super Admin sets one
 PRIORITIES = ("Low", "Medium", "High", "Urgent")
 PASTELS = ["#FFDFD3", "#E2F0CB", "#B5EAD7", "#C7CEEA", "#FFFFD1", "#FFDAC1", "#F3D1F4", "#D4F0F0"]
 bearer = HTTPBearer(auto_error=False)
@@ -44,8 +45,8 @@ def check_pw(pw: str, h: str) -> bool:
 
 
 def make_token(u: dict) -> str:
-    exp = datetime.utcnow() + timedelta(hours=JWT_HOURS)
-    return jwt.encode({"sub": u["username"], "tv": u["token_ver"], "exp": exp}, JWT_SECRET, algorithm="HS256")
+    now = datetime.utcnow()
+    return jwt.encode({"sub": u["username"], "uid": u["id"], "tv": u["token_ver"], "iat": now, "exp": now + timedelta(days=SESSION_DAYS)}, JWT_SECRET, algorithm="HS256")
 
 
 def public_user(u: dict) -> dict:
@@ -54,17 +55,22 @@ def public_user(u: dict) -> dict:
             "phone": u.get("phone"), "photo": u.get("photo"), "status_msg": u.get("status_msg")}
 
 
-def signed_in(cred: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
-    if not cred:
+def user_of(token: Optional[str]) -> dict:
+    if not token:
         raise HTTPException(401, "Not signed in")
     try:
-        p = jwt.decode(cred.credentials, JWT_SECRET, algorithms=["HS256"])
+        p = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
     except jwt.PyJWTError:
         raise HTTPException(401, "Session expired")
-    row = q1("SELECT * FROM users WHERE username=:u", u=p["sub"])
+    # By id: a long sign-in must never follow a username that was later given to somebody else.
+    row = q1("SELECT * FROM users WHERE id=:i", i=p["uid"]) if "uid" in p else q1("SELECT * FROM users WHERE username=:u", u=p["sub"])
     if not row or not row["is_active"] or row["token_ver"] != p["tv"]:
         raise HTTPException(401, "Session no longer valid")
     return row
+
+
+def signed_in(cred: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
+    return user_of(cred.credentials if cred else None)
 
 
 def sa_only(u: dict = Depends(signed_in)) -> dict:
@@ -154,12 +160,16 @@ def login(b: Login, request: Request):
 
 
 @app.get("/api/auth/me")
-def me(u: dict = Depends(signed_in)):
-    return {"user": public_user(u)}
+def me(u: dict = Depends(signed_in), cred: HTTPAuthorizationCredentials = Depends(bearer)):
+    """Hands back a fresh token once a day, so someone who keeps using the app is never asked to sign in again."""
+    born = jwt.decode(cred.credentials, options={"verify_signature": False}).get("iat", 0)
+    return {"user": public_user(u), "token": make_token(u) if time.time() - born > 86400 else None}
 
 
 @app.post("/api/auth/password")
 def change_password(b: PwChange, u: dict = Depends(signed_in)):
+    if u["pw_hash"] == NO_PASSWORD:
+        raise HTTPException(400, "You sign in with a code sent to your e-mail, so there is no password to change. The Super Admin can set one for you")
     if not check_pw(b.current, u["pw_hash"]):
         raise HTTPException(400, "Current password is wrong")
     _check_new_pw(b.new)
@@ -590,6 +600,8 @@ import push  # noqa: E402  (Web Push for phones and browsers)
 app.include_router(push.router)
 import extras  # noqa: E402  (pins, saved, forward, polls, typing, send later)
 app.include_router(extras.router)
+import signin  # noqa: E402  (e-mail code sign-in, mail settings)
+app.include_router(signin.router)
 
 
 # ---------------------------------------------------------------- front end (built React app)
@@ -619,7 +631,12 @@ def desktop_update(name: str):
 
 @app.get("/api/app-info")
 def app_info():
-    return {"desktop": (DOWNLOADS / "SPR-Workspace-Setup.exe").is_file()}
+    """Also names the web build being served, so an open window can tell that it is out of date."""
+    try:
+        m = re.search(r"assets/(index-[\w-]+\.js)", (DIST / "index.html").read_text("utf-8"))
+    except OSError:
+        m = None
+    return {"desktop": (DOWNLOADS / "SPR-Workspace-Setup.exe").is_file(), "web": m.group(1) if m else ""}
 
 
 if DIST.exists():

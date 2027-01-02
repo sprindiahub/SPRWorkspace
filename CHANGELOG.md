@@ -1,5 +1,21 @@
 ﻿# Changelog
 
+## 2027-01-02 - Version 3.2.0: stay signed in, company e-mail codes, calls while minimised
+
+- Staying signed in: a sign-in lasts 90 days and renews itself while the app is used (`SESSION_DAYS`, which replaces `JWT_HOURS`). The desktop app hands its saved sign-in back to the page, so changing between the domain and the office address does not ask again.
+- Sign in with a company e-mail and a 6-digit code. Only exact `sprindia.com` and `sprrg.com` addresses are accepted (`LOGIN_DOMAINS`). The first sign-in makes a normal `user` account. Codes last 10 minutes, work once, are stored hashed and have attempt and resend limits. Deactivated people are refused.
+- Codes are sent by our own Microsoft 365 app or office mail server, not by a third-party mail service. The Super Admin sets this in Admin > Sign-in email. Until then the sign-in page shows only username and password. Saved secrets are never sent back to the browser.
+- Calls: leaving the call screen for another section no longer ends the call or the sharing. The call continues in a small window.
+- Desktop: a minimised or closed-to-tray app keeps its sound, camera and screen sharing running. Cause: Windows 11 moved the minimised app to the slow processor cores, and a busy PC then starved the call, so the voice stopped and played fast when the app was opened again. The app now opts all its processes out of that (`desktop/native/fullspeed.cs`, compiled by `npm run dist`).
+- Desktop: the background task that restarts the app started it below normal priority. The app now sets itself back to normal.
+- Calls: if the sound still falls 0.8 seconds or more behind for over 4 seconds, the connection is restarted, so nobody keeps hearing old speech.
+- Calls: the voice player now plays only the sound tracks it was given, so sharing a screen does not disturb the voice.
+- Desktop: the camera could stop in the middle of a call because Chromium's camera service crashed inside Intel's graphics driver. That GPU path is now off, and a lost camera is reopened by itself.
+
+## 2027-01-02 - Desktop app 3.1.0
+
+- New versions are announced by a card inside the app with one Update now button and a progress bar.
+
 ## 2027-01-02 - Calls are calls, new call screen
 
 - The other person's video: if a camera cannot open at the start of a call (often because another app has it), the app now says so to both people and keeps trying until it opens. Before, the caller saw only an avatar and nobody was told.

@@ -18,7 +18,9 @@ export function RemoteAudio({ stream, out }: { stream: MediaStream | null; out: 
   const ref = useRef<HTMLAudioElement>(null)
   useEffect(() => {
     const a = ref.current; if (!a) return
-    if (a.srcObject !== stream) a.srcObject = stream
+    // Only the sound goes in here. With the picture in the same player, the voice follows the video clock and can stop with it
+    const ids = (m: MediaStream | null) => (m ? m.getAudioTracks().map(t => t.id).join() : ''), old = a.srcObject as MediaStream | null
+    if (ids(old) !== ids(stream)) a.srcObject = stream && stream.getAudioTracks().length ? new MediaStream(stream.getAudioTracks()) : null
     const go = () => a.play().catch(() => {})
     go(); const t = setInterval(() => { if (a.paused && stream?.getAudioTracks().length) go() }, 1500)
     window.addEventListener('pointerdown', go)
@@ -76,6 +78,7 @@ export function ShareDialog({ load, onShare, onClose }: { load: () => Promise<So
       {shown.map(x => <button key={x.id} className="src" aria-pressed={id === x.id} onClick={() => setId(x.id)} onDoubleClick={() => go(x)}>
         <span className="thumb">{x.thumb ? <img src={x.thumb} alt="" /> : <Icon n={x.screen ? 'screen' : 'window'} size={30} />}</span><b title={x.name}>{x.name}</b></button>)}
     </div>
+    {tab === 'window' && !!shown.length && <p className="muted">Keep the window open while you share it. Others see a frozen picture if you minimise it.</p>}
     {msg && <p className="rwarn" role="alert">{msg}</p>}
     <footer><label className="rswitch"><input type="checkbox" role="switch" checked={audio} onChange={e => setAudio(e.target.checked)} /><i /><span>Include computer sound<small>Use headphones so others do not hear themselves</small></span></label>
       <div className="acts"><button className="btn ghost" onClick={onClose}>Cancel</button>
