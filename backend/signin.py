@@ -19,6 +19,7 @@ from db import audit, insert, q1, x
 
 router = APIRouter()
 DOMAINS = tuple(d.strip().lower() for d in os.getenv("LOGIN_DOMAINS", "sprindia.com,sprrg.com").split(",") if d.strip())
+SENDER = os.getenv("MAIL_SENDER", "connect@sprindia.com").strip()   # filled in on the settings page until mail is set up
 MINUTES, TRIES, WAIT = 10, 5, 60                  # code life, wrong tries per code, seconds between codes
 PER_HOUR, PER_DAY, IP_HOUR = 5, 20, 60            # codes per address; codes per network address (an office can share one)
 _sent: dict = {}
@@ -144,9 +145,9 @@ class MailIn(BaseModel):
 @router.get("/api/admin/mail")
 def mail_get(a: dict = Depends(m.sa_only)):
     c = mailer.settings()
-    return {"on": bool(c), "mode": c.get("mode", "graph"), "sender": c.get("from", ""), "tenant": c.get("tenant", ""), "client_id": c.get("client_id", ""),
+    return {"on": bool(c), "mode": c.get("mode", "graph"), "sender": c.get("from", SENDER), "tenant": c.get("tenant", ""), "client_id": c.get("client_id", ""),
             "host": c.get("host", "smtp.office365.com"), "port": c.get("port", 587), "security": c.get("security", "starttls"),
-            "user": c.get("user", ""), "has_secret": bool(c.get("secret")), "domains": DOMAINS}
+            "user": c.get("user", SENDER), "has_secret": bool(c.get("secret")), "domains": DOMAINS}
 
 
 @router.put("/api/admin/mail")

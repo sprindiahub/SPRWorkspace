@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## 2027-01-02 - Mail is sent from connect@sprindia.com
+
+- Admin > Sign-in email opens with connect@sprindia.com filled in as the sender and as the mailbox name. Nothing is sent until the Super Admin saves the Microsoft 365 app details or the mailbox password there.
+- The mail server option now says that Microsoft is switching off SMTP sign-in with a password, so a Microsoft 365 mailbox should use the Microsoft 365 app.
+- `MAIL_SENDER` in `.env` changes the address that is filled in.
+
 ## 2027-01-02 - Version 3.2.0: stay signed in, company e-mail codes, calls while minimised
 
 - Staying signed in: a sign-in lasts 90 days and renews itself while the app is used (`SESSION_DAYS`, which replaces `JWT_HOURS`). The desktop app hands its saved sign-in back to the page, so changing between the domain and the office address does not ask again.

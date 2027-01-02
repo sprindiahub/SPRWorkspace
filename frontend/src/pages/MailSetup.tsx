@@ -22,7 +22,7 @@ export default function MailSetup({ me }: { me: User }) {
       <div className="chiprow" role="group" aria-label="How mail is sent">
         <button type="button" className={'fchip' + (graph ? ' on' : '')} aria-pressed={graph} onClick={() => set('mode', 'graph')}>Microsoft 365 app</button>
         <button type="button" className={'fchip' + (graph ? '' : ' on')} aria-pressed={!graph} onClick={() => set('mode', 'smtp')}>Mail server (SMTP)</button></div>
-      <p className="mute">{graph ? 'In Microsoft Entra, register an app, give it the Mail.Send application permission with admin consent, and create a client secret. Limit the app to the sender mailbox.' : 'Use a Microsoft 365 mailbox that allows SMTP sign-in, or an office mail relay. Leave the mailbox name empty for a relay without a password.'}</p>
+      <p className="mute">{graph ? 'In Microsoft Entra, register an app, give it the Mail.Send application permission with admin consent, and create a client secret. Limit the app to the sender mailbox.' : 'Use a mailbox that allows SMTP sign-in, or an office mail relay. Microsoft is switching off SMTP sign-in with a password, so for a Microsoft 365 mailbox use the Microsoft 365 app. Leave the mailbox name empty for a relay without a password.'}</p>
       <label>Send from<input type="email" required value={c.sender} placeholder={'no-reply@' + c.domains[0]} onChange={e => set('sender', e.target.value)} /></label>
       {graph ? <>
         <div className="grid2"><label>Tenant ID<input required value={c.tenant} autoComplete="off" onChange={e => set('tenant', e.target.value.trim())} /></label>

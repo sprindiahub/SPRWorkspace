@@ -496,6 +496,8 @@ GRAPH = {"mode": "graph", "sender": "no-reply@sprindia.com", "tenant": "ten-1", 
 want("user cannot read mail settings", 403, "GET", "/api/admin/mail", P)
 want("user cannot change mail settings", 403, "PUT", "/api/admin/mail", P, GRAPH)
 want("user cannot send a test", 403, "POST", "/api/admin/mail/test", P, {"email": "a.b@sprindia.com"})
+o = want("mail page before set-up", 200, "GET", "/api/admin/mail", sa)
+assert not o["on"] and o["sender"] == o["user"] == "connect@sprindia.com", o
 want("secret needed", 400, "PUT", "/api/admin/mail", sa, {**GRAPH, "secret": None})
 want("sender must be an address", 400, "PUT", "/api/admin/mail", sa, {**GRAPH, "sender": "x\r\nBcc: a@b.com"})
 want("save mail settings", 200, "PUT", "/api/admin/mail", sa, GRAPH)
